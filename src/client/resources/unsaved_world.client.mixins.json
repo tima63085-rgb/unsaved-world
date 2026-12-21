@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "package": "com.unsavedworld.client.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "BackgroundRendererMixin",
+    "CameraMixin",
+    "ClientWorldMixin",
+    "DebugHudMixin",
+    "InGameHudMixin",
+    "InventoryScreenMixin",
+    "SoundSystemMixin",
+    "CompassAnglePredicateMixin",
+    "HandledScreenMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

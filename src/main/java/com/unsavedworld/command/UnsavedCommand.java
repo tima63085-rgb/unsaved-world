@@ -1,0 +1,174 @@
+package com.unsavedworld.command;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.FloatArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
+import com.unsavedworld.config.UnsavedConfig;
+import com.unsavedworld.entity.DoppelgangerEntity;
+import com.unsavedworld.network.HorrorEffectPayload;
+import com.unsavedworld.network.HorrorEffectType;
+import com.unsavedworld.state.UnsavedWorldState;
+import com.unsavedworld.system.BaseMemoryManager;
+import com.unsavedworld.system.FakeMessageManager;
+import com.unsavedworld.system.HorrorDirector;
+import com.unsavedworld.system.ImpostorMobManager;
+import com.unsavedworld.system.LiminalStructureManager;
+import com.unsavedworld.system.PhantomBodyManager;
+import com.unsavedworld.system.SleepNightmareManager;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.command.CommandSource;
+import net.minecraft.server.command.CommandManager;
+import net.minecraft.server.command.ServerCommandSource;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.Text;
+import net.minecraft.util.math.Box;
+
+import java.util.List;
+
+public class UnsavedCommand {
+	private static final List<String> EVENTS = List.of(
+			"doppelganger_fog", "doppelganger_replay", "doppelganger_stare", "doppelganger_intrude",
+			"base_memory", "sign", "impostor", "nightmare", "liminal", "mineshaft",
+			"creeper", "vacuum", "heartbeat", "footstep", "mirror", "cursor",
+			"hotbar", "doll", "lava_flash", "fake_join", "afk", "shadow",
+			"blink", "disconnect_flash", "whisper"
+	);
+
+	private static final SuggestionProvider<ServerCommandSource> EVENT_SUGGESTIONS =
+			(ctx, builder) -> CommandSource.suggestMatching(EVENTS, builder);
+
+	public static void register(CommandDispatcher<ServerCommandSource> dispatcher) {
+		dispatcher.register(CommandManager.literal("unsaved")
+				.then(CommandManager.literal("status").executes(ctx -> {
+					ServerPlayerEntity player = ctx.getSource().getPlayerOrThrow();
+					ServerWorld world = player.getServerWorld();
+					UnsavedWorldState state = UnsavedWorldState.get(world);
+					long day = world.getTimeOfDay() / 24000L;
+					int stage = state.computeStage(day, UnsavedConfig.INSTANCE.calmDays, UnsavedConfig.INSTANCE.calmOverride);
+					ctx.getSource().sendFeedback(() -> Text.literal(String.format(
+							"[UnsavedWorld] Day: %d | Dread: %.1f/100 | Stage: %d | CalmOverride: %s | Trail: %d | Memories: %d | Impostors: %d | Base: %s",
+							day, state.dread, stage, UnsavedConfig.INSTANCE.calmOverride,
+							state.trail.size(), state.memories.size(), state.impostorMobs.size(),
+							state.basePos == null ? "none" : state.basePos.toShortString()
+					)), false);
+					return 1;
+				}))
+				.then(CommandManager.literal("dread")
+						.then(CommandManager.argument("value", FloatArgumentType.floatArg(0f, 100f))
+								.executes(ctx -> {
+									float val = FloatArgumentType.getFloat(ctx, "value");
+									UnsavedWorldState state = UnsavedWorldState.get(ctx.getSource().getWorld());
+									state.setDread(val);
+									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Dread set to " + val), false);
+									return 1;
+								})))
+				.then(CommandManager.literal("day")
+						.then(CommandManager.argument("day", IntegerArgumentType.integer(0, 1000))
+								.executes(ctx -> {
+									int day = IntegerArgumentType.getInteger(ctx, "day");
+									ServerWorld world = ctx.getSource().getWorld();
+									long timeOfDay = world.getTimeOfDay() % 24000L;
+									world.setTimeOfDay(day * 24000L + timeOfDay);
+									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] World day set to " + day), false);
+									return 1;
+								})))
+				.then(CommandManager.literal("calm")
+						.then(CommandManager.literal("on").executes(ctx -> {
+							UnsavedConfig.INSTANCE.calmOverride = true;
+							UnsavedConfig.save();
+							ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Calm mode ON"), false);
+							return 1;
+						}))
+						.then(CommandManager.literal("off").executes(ctx -> {
+							UnsavedConfig.INSTANCE.calmOverride = false;
+							UnsavedConfig.save();
+							ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Calm mode OFF"), false);
+							return 1;
+						})))
+				.then(CommandManager.literal("reset").executes(ctx -> {
+					ServerPlayerEntity player = ctx.getSource().getPlayerOrThrow();
+					ServerWorld world = player.getServerWorld();
+					UnsavedWorldState.get(world).reset();
+					Box box = player.getBoundingBox().expand(128);
+					for (DoppelgangerEntity d : world.getEntitiesByClass(DoppelgangerEntity.class, box, e -> true)) {
+						d.discard();
+					}
+					HorrorDirector.clearEffectsFor(player);
+					ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Reset dread, memories, and active anomalies."), false);
+					return 1;
+				}))
+				.then(CommandManager.literal("trigger")
+						.then(CommandManager.argument("event", StringArgumentType.word())
+								.suggests(EVENT_SUGGESTIONS)
+								.executes(ctx -> trigger(ctx.getSource(), StringArgumentType.getString(ctx, "event")))))
+		);
+	}
+
+	private static int trigger(ServerCommandSource source, String event) {
+		ServerPlayerEntity player = source.getPlayer();
+		if (player == null) return 0;
+		ServerWorld world = player.getServerWorld();
+		UnsavedWorldState state = UnsavedWorldState.get(world);
+
+		boolean ok = switch (event) {
+			case "doppelganger_fog" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_STALKER_FOG);
+			case "doppelganger_replay" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_REPLAY);
+			case "doppelganger_stare" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_STARER);
+			case "doppelganger_intrude" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_INTRUDER);
+			case "base_memory" -> BaseMemoryManager.triggerBaseMutation(world, player, state, 3);
+			case "sign" -> BaseMemoryManager.placeContextSignNear(world, player.getBlockPos(), player, state, world.getRandom());
+			case "impostor" -> ImpostorMobManager.markNearbyMob(world, player, state);
+			case "nightmare" -> {
+				SleepNightmareManager.triggerNightmare(world, player, state);
+				yield true;
+			}
+			case "liminal" -> LiminalStructureManager.spawnLiminalCorridor(world, player, state);
+			case "mineshaft" -> LiminalStructureManager.spawnOldMineshaft(world, player, state);
+			case "creeper" -> send(player, HorrorEffectType.FAKE_CREEPER, 28, 2, "");
+			case "vacuum" -> {
+				HorrorDirector.startAudioVacuum(player, 20 * 12);
+				yield true;
+			}
+			case "heartbeat" -> {
+				HorrorDirector.startHeartbeatBehind(player);
+				yield true;
+			}
+			case "footstep" -> send(player, HorrorEffectType.BEHIND_FOOTSTEP, 15, 1, "");
+			case "mirror" -> send(player, HorrorEffectType.MIRROR_SNAP, 34, 2, "");
+			case "cursor" -> send(player, HorrorEffectType.CURSOR_JERK, 15, 2, "");
+			case "hotbar" -> send(player, HorrorEffectType.HOTBAR_FLICKER, 35, 2, "");
+			case "doll" -> send(player, HorrorEffectType.DOLL_GLITCH, 90, 2, "");
+			case "lava_flash" -> {
+				HorrorDirector.triggerPhantomLavaFlash(world, player);
+				yield true;
+			}
+			case "fake_join" -> {
+				FakeMessageManager.sendFakeJoin(world, player, state);
+				yield true;
+			}
+			case "afk" -> {
+				PhantomBodyManager.triggerAfkCreep(world, player);
+				yield true;
+			}
+			case "shadow" -> send(player, HorrorEffectType.HALLUCINATION_SHADOW, 50, 3, "");
+			case "blink" -> send(player, HorrorEffectType.SCREEN_BLINK, 20, 3, "");
+			case "disconnect_flash" -> send(player, HorrorEffectType.FAKE_DISCONNECT_FLASH, 28, 2, "");
+			case "whisper" -> send(player, HorrorEffectType.DREAD_WHISPER, 100, 1, "unsaved_world.whisper." + (1 + world.getRandom().nextInt(8)));
+			default -> {
+				source.sendError(Text.literal("Unknown event: " + event));
+				yield false;
+			}
+		};
+
+		source.sendFeedback(() -> Text.literal("[UnsavedWorld] Trigger '" + event + "': " + (ok ? "OK" : "skipped (no target/already active)")), false);
+		return ok ? 1 : 0;
+	}
+
+	private static boolean send(ServerPlayerEntity player, HorrorEffectType type, int ticks, int intensity, String text) {
+		ServerPlayNetworking.send(player, HorrorEffectPayload.of(type, ticks, intensity, text));
+		return true;
+	}
+}

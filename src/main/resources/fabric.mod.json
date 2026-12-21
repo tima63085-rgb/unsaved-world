@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "unsaved_world",
+  "version": "${version}",
+  "name": "The Unsaved World",
+  "description": "A single-player psychological horror mod where your own world slowly forgets what it is supposed to be.",
+  "authors": [
+    "tima63085-rgb"
+  ],
+  "license": "MIT",
+  "icon": "assets/unsaved_world/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.unsavedworld.UnsavedWorldMod"
+    ],
+    "client": [
+      "com.unsavedworld.client.UnsavedWorldClient"
+    ]
+  },
+  "mixins": [
+    "unsaved_world.mixins.json",
+    {
+      "config": "unsaved_world.client.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
