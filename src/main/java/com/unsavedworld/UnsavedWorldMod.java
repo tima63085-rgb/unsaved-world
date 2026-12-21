@@ -116,6 +116,16 @@ public class UnsavedWorldMod implements ModInitializer {
 			}
 		});
 
+		// Peaceful sleep in a bright safe bed restores sanity
+		EntitySleepEvents.STOP_SLEEPING.register((entity, sleepingPos) -> {
+			if (entity instanceof ServerPlayerEntity sp && sp.getWorld() instanceof ServerWorld sw) {
+				long timeOfDay = sw.getTimeOfDay() % 24000L;
+				if (timeOfDay < 3000L && sw.getLightLevel(sp.getBlockPos()) >= 8) {
+					UnsavedWorldState.get(sw).addSanity(22.0f);
+				}
+			}
+		});
+
 		LOGGER.info("The Unsaved World initialized (solo psychological horror).");
 	}
 }

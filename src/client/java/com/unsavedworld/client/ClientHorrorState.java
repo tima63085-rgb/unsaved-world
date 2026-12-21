@@ -4,6 +4,10 @@ import net.minecraft.text.Text;
 
 public class ClientHorrorState {
 	public static float dread = 0f;
+	public static float sanity = 100f;
+	public static float displaySanity = 100f;
+	public static float sanityDelta = 0f;
+	public static boolean showSanityBar = true;
 	public static int stage = 0;
 	public static float fogFactor = 0f;
 	public static float crimsonSky = 0f;
@@ -37,6 +41,9 @@ public class ClientHorrorState {
 
 	public static void reset() {
 		dread = 0f;
+		sanity = 100f;
+		displaySanity = 100f;
+		sanityDelta = 0f;
 		stage = 0;
 		fogFactor = 0f;
 		crimsonSky = 0f;

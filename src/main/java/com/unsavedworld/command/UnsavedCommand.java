@@ -17,6 +17,7 @@ import com.unsavedworld.system.ImpostorMobManager;
 import com.unsavedworld.system.LiminalStructureManager;
 import com.unsavedworld.system.PhantomBodyManager;
 import com.unsavedworld.system.SleepNightmareManager;
+import com.unsavedworld.system.WorldDecayManager;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.command.CommandSource;
 import net.minecraft.server.command.CommandManager;
@@ -34,7 +35,8 @@ public class UnsavedCommand {
 			"base_memory", "sign", "impostor", "nightmare", "liminal", "mineshaft",
 			"creeper", "vacuum", "heartbeat", "footstep", "mirror", "cursor",
 			"hotbar", "doll", "lava_flash", "fake_join", "afk", "shadow",
-			"blink", "disconnect_flash", "whisper"
+			"blink", "disconnect_flash", "whisper",
+			"decay", "sinkhole", "fire", "explosion", "fissure", "blight", "collapse"
 	);
 
 	private static final SuggestionProvider<ServerCommandSource> EVENT_SUGGESTIONS =
@@ -49,20 +51,29 @@ public class UnsavedCommand {
 					long day = world.getTimeOfDay() / 24000L;
 					int stage = state.computeStage(day, UnsavedConfig.INSTANCE.calmDays, UnsavedConfig.INSTANCE.calmOverride);
 					ctx.getSource().sendFeedback(() -> Text.literal(String.format(
-							"[UnsavedWorld] Day: %d | Dread: %.1f/100 | Stage: %d | CalmOverride: %s | Trail: %d | Memories: %d | Impostors: %d | Base: %s",
-							day, state.dread, stage, UnsavedConfig.INSTANCE.calmOverride,
-							state.trail.size(), state.memories.size(), state.impostorMobs.size(),
-							state.basePos == null ? "none" : state.basePos.toShortString()
+							"[UnsavedWorld] Day: %d | Sanity: %.1f/100 | Dread: %.1f | Stage: %d | CalmOverride: %s | Decay: %s | Trail: %d | Impostors: %d",
+							day, state.getSanity(), state.dread, stage,
+							UnsavedConfig.INSTANCE.calmOverride, UnsavedConfig.INSTANCE.worldDecay,
+							state.trail.size(), state.impostorMobs.size()
 					)), false);
 					return 1;
 				}))
+				.then(CommandManager.literal("sanity")
+						.then(CommandManager.argument("value", FloatArgumentType.floatArg(0f, 100f))
+								.executes(ctx -> {
+									float val = FloatArgumentType.getFloat(ctx, "value");
+									UnsavedWorldState state = UnsavedWorldState.get(ctx.getSource().getWorld());
+									state.setSanity(val);
+									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Sanity set to " + val), false);
+									return 1;
+								})))
 				.then(CommandManager.literal("dread")
 						.then(CommandManager.argument("value", FloatArgumentType.floatArg(0f, 100f))
 								.executes(ctx -> {
 									float val = FloatArgumentType.getFloat(ctx, "value");
 									UnsavedWorldState state = UnsavedWorldState.get(ctx.getSource().getWorld());
 									state.setDread(val);
-									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Dread set to " + val), false);
+									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Dread set to " + val + " (Sanity: " + state.getSanity() + ")"), false);
 									return 1;
 								})))
 				.then(CommandManager.literal("day")
@@ -97,7 +108,7 @@ public class UnsavedCommand {
 						d.discard();
 					}
 					HorrorDirector.clearEffectsFor(player);
-					ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Reset dread, memories, and active anomalies."), false);
+					ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Reset sanity (100), memories, and active anomalies."), false);
 					return 1;
 				}))
 				.then(CommandManager.literal("trigger")
@@ -112,6 +123,8 @@ public class UnsavedCommand {
 		if (player == null) return 0;
 		ServerWorld world = player.getServerWorld();
 		UnsavedWorldState state = UnsavedWorldState.get(world);
+		long day = world.getTimeOfDay() / 24000L;
+		int stage = Math.max(2, state.computeStage(day, UnsavedConfig.INSTANCE.calmDays, UnsavedConfig.INSTANCE.calmOverride));
 
 		boolean ok = switch (event) {
 			case "doppelganger_fog" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_STALKER_FOG);
@@ -157,6 +170,13 @@ public class UnsavedCommand {
 			case "blink" -> send(player, HorrorEffectType.SCREEN_BLINK, 20, 3, "");
 			case "disconnect_flash" -> send(player, HorrorEffectType.FAKE_DISCONNECT_FLASH, 28, 2, "");
 			case "whisper" -> send(player, HorrorEffectType.DREAD_WHISPER, 100, 1, "unsaved_world.whisper." + (1 + world.getRandom().nextInt(8)));
+			case "decay" -> WorldDecayManager.triggerRandomDecay(world, player, state, stage);
+			case "sinkhole" -> WorldDecayManager.triggerSinkhole(world, player, stage);
+			case "fire" -> WorldDecayManager.triggerFire(world, player, stage);
+			case "explosion" -> WorldDecayManager.triggerExplosion(world, player, stage);
+			case "fissure" -> WorldDecayManager.triggerFissure(world, player, stage);
+			case "blight" -> WorldDecayManager.triggerSurfaceBlight(world, player, stage);
+			case "collapse" -> WorldDecayManager.triggerCaveCollapse(world, player, stage);
 			default -> {
 				source.sendError(Text.literal("Unknown event: " + event));
 				yield false;

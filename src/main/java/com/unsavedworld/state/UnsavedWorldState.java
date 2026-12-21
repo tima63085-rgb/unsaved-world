@@ -136,6 +136,20 @@ public class UnsavedWorldState extends PersistentState {
 		markDirty();
 	}
 
+	public float getSanity() {
+		return Math.max(0.0f, Math.min(100.0f, 100.0f - this.dread));
+	}
+
+	public void setSanity(float value) {
+		float clamped = Math.max(0.0f, Math.min(100.0f, value));
+		this.dread = 100.0f - clamped;
+		markDirty();
+	}
+
+	public void addSanity(float delta) {
+		setSanity(getSanity() + delta);
+	}
+
 	public void addDread(float delta) {
 		this.dread = Math.max(0.0f, Math.min(100.0f, this.dread + delta));
 		markDirty();
@@ -158,15 +172,14 @@ public class UnsavedWorldState extends PersistentState {
 
 	public int computeStage(long worldDay, int calmDays, boolean calmOverride) {
 		if (calmOverride) return 0;
-		if (dread >= 80f) return 4;
-		if (dread >= 58f) return 3;
-		if (dread >= 35f) return 2;
-		if (dread >= 15f) return 1;
-		if (worldDay < calmDays) return 0;
-		if (worldDay >= calmDays + 8) return 4;
-		if (worldDay >= calmDays + 5) return 3;
-		if (worldDay >= calmDays + 2) return 2;
-		return 1;
+		float sanity = getSanity();
+		if (sanity < 20f) return 4;
+		if (sanity < 40f) return 3;
+		if (sanity < 65f) return 2;
+		if (sanity < 85f) return 1;
+		// Even after calmDays, keeping sanity high calms the world down!
+		if (worldDay >= calmDays + 6 && sanity < 92f) return 1;
+		return 0;
 	}
 
 	@Override

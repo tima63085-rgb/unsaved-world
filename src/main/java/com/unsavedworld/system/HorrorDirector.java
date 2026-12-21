@@ -8,7 +8,9 @@ import com.unsavedworld.network.HorrorEffectType;
 import com.unsavedworld.network.HorrorStatePayload;
 import com.unsavedworld.state.UnsavedWorldState;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
+import net.minecraft.entity.passive.TameableEntity;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -37,11 +39,14 @@ public class HorrorDirector {
 		Vec3d lastPos = Vec3d.ZERO;
 		float lastYaw = 0f;
 		float lastPitch = 0f;
+		int lastFoodLevel = 20;
+		float lastHealth = 20f;
 		int afkSeconds = 0;
 		int audioVacuumTicks = 0;
 		int vacuumEndSoundType = 0;
 		int cooldownMajor = 45;
 		int cooldownMinor = 18;
+		int cooldownDecay = 35;
 		boolean heartbeatActive = false;
 		float heartbeatAngle = 0f;
 		int heartbeatTimer = 0;
@@ -82,13 +87,12 @@ public class HorrorDirector {
 			if (session.audioVacuumTicks > 0) {
 				session.audioVacuumTicks--;
 				if (session.audioVacuumTicks == 0) {
-					// Silence breaks with one sharp sound right behind player
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.BEHIND_FOOTSTEP, 10, session.vacuumEndSoundType, ""));
-					state.addDread(3.0f);
+					state.addSanity(-3.0f);
 				}
 			}
 
-			// Every second (20 ticks) do dread, state sync, and pacing
+			// Every second (20 ticks) update sanity, world decay, state sync, and pacing
 			if (tick % 20 == 0 && session.lastTickHandled != tick) {
 				session.lastTickHandled = tick;
 				tickPlayerSecond(world, player, state, session);
@@ -99,7 +103,6 @@ public class HorrorDirector {
 	private static void tickPlayerSecond(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state, PlayerSession session) {
 		long worldDay = world.getTimeOfDay() / 24000L;
 		UnsavedConfig cfg = UnsavedConfig.INSTANCE;
-		int stage = state.computeStage(worldDay, cfg.calmDays, cfg.calmOverride);
 
 		if (state.basePos == null) {
 			state.setBasePos(player.getBlockPos());
@@ -108,6 +111,21 @@ public class HorrorDirector {
 		// Update impostor mob stares and fake leave timers
 		ImpostorMobManager.tickImpostors(world, player, state);
 		FakeMessageManager.tickFakeLeave(world, player, state);
+
+		// Instant sanity bonuses from eating food & penalties from taking damage
+		int currentFood = player.getHungerManager().getFoodLevel();
+		if (currentFood > session.lastFoodLevel && !player.isCreative()) {
+			int gained = currentFood - session.lastFoodLevel;
+			state.addSanity(Math.min(5.0f, gained * 0.8f));
+		}
+		session.lastFoodLevel = currentFood;
+
+		float currentHealth = player.getHealth();
+		if (currentHealth < session.lastHealth - 0.5f && !player.isCreative()) {
+			float lost = session.lastHealth - currentHealth;
+			state.addSanity(-Math.min(8.0f, lost * 1.1f));
+		}
+		session.lastHealth = currentHealth;
 
 		// Track AFK
 		Vec3d pos = player.getPos();
@@ -121,17 +139,6 @@ public class HorrorDirector {
 			session.lastPitch = player.getPitch();
 		} else if (!player.isCreative() && !player.isSpectator() && !player.isSleeping()) {
 			session.afkSeconds++;
-		}
-
-		// Subtle base return detection ("False world memory")
-		if (state.basePos != null) {
-			double dist = Math.sqrt(player.getBlockPos().getSquaredDistance(state.basePos));
-			if (dist > 38.0) {
-				state.wasFarFromBase = true;
-			} else if (state.wasFarFromBase && dist < 18.0 && stage >= 1) {
-				state.wasFarFromBase = false;
-				BaseMemoryManager.triggerBaseMutation(world, player, state, stage);
-			}
 		}
 
 		// Track memory: lava nearby or deep underground
@@ -148,18 +155,24 @@ public class HorrorDirector {
 			}
 		}
 
-		// Passive dread buildup (calm during grace period unless raised manually)
-		if (worldDay >= cfg.calmDays && !cfg.calmOverride) {
-			float delta = 0.02f;
-			int light = world.getLightLevel(player.getBlockPos());
-			if (light <= 4) delta += 0.08f;
-			if (player.getBlockY() < 20) delta += 0.06f;
-			if (world.isNight()) delta += 0.05f;
-			if (session.afkSeconds >= 10) delta += 0.05f;
-			if (light >= 12 && !world.isNight() && player.getBlockY() >= 60 && stage <= 1) {
-				delta -= 0.03f;
+		// Compute per-second sanity change from environment & player state
+		float sanityDelta = 0.0f;
+		if (!cfg.calmOverride && !player.isSpectator()) {
+			sanityDelta = computeSanityDeltaPerSecond(world, player, state, session, worldDay, cfg);
+			state.addSanity(sanityDelta);
+		}
+
+		int stage = state.computeStage(worldDay, cfg.calmDays, cfg.calmOverride);
+
+		// Subtle base return detection ("False world memory")
+		if (state.basePos != null) {
+			double dist = Math.sqrt(player.getBlockPos().getSquaredDistance(state.basePos));
+			if (dist > 38.0) {
+				state.wasFarFromBase = true;
+			} else if (state.wasFarFromBase && dist < 18.0 && stage >= 1) {
+				state.wasFarFromBase = false;
+				BaseMemoryManager.triggerBaseMutation(world, player, state, stage);
 			}
-			state.addDread(delta * (float) cfg.intensity);
 		}
 
 		// Gaze-linked heartbeat timeout
@@ -171,17 +184,21 @@ public class HorrorDirector {
 			}
 		}
 
-		// Sync atmospheric state to client
-		float fogFactor = stage == 0 ? 0f : MathHelper.clamp((state.dread / 100f) * 0.7f + stage * 0.1f, 0f, 1f);
-		float crimsonSky = (stage >= 3 && cfg.liminalDecay) ? MathHelper.clamp((state.dread - 45f) / 55f, 0f, 1f) : 0f;
+		// Sync atmospheric & sanity state to client
+		float sanity = state.getSanity();
+		float fogFactor = stage == 0 ? 0f : MathHelper.clamp((state.dread / 100f) * 0.72f + stage * 0.09f, 0f, 1f);
+		float crimsonSky = (stage >= 3 && cfg.liminalDecay) ? MathHelper.clamp((45f - sanity) / 45f, 0f, 1f) : 0f;
 		ServerPlayNetworking.send(player, new HorrorStatePayload(
 				state.dread,
+				sanity,
+				sanityDelta,
 				stage,
 				fogFactor,
 				crimsonSky,
 				session.heartbeatAngle,
 				session.heartbeatActive,
-				session.audioVacuumTicks
+				session.audioVacuumTicks,
+				cfg.showSanityBar
 		));
 
 		if (stage == 0 || player.isSpectator()) return;
@@ -192,21 +209,128 @@ public class HorrorDirector {
 			session.afkSeconds = 0;
 		}
 
-		// Cooldown-paced anomalies
+		// Cooldown-paced anomalies & progressive world decay
 		session.cooldownMinor--;
 		session.cooldownMajor--;
+		session.cooldownDecay--;
 
 		if (session.cooldownMinor <= 0) {
 			triggerMinorAnomaly(world, player, state, session, stage);
-			int baseCd = Math.max(16, (int) ((58 - stage * 10) / Math.max(0.3, cfg.intensity)));
+			int baseCd = Math.max(14, (int) ((58 - stage * 10) / Math.max(0.3, cfg.intensity)));
 			session.cooldownMinor = world.getRandom().nextBetween(baseCd, baseCd + 28);
 		}
 
 		if (session.cooldownMajor <= 0 && stage >= 1) {
 			triggerMajorAnomaly(world, player, state, session, stage);
-			int baseCd = Math.max(45, (int) ((150 - stage * 24) / Math.max(0.3, cfg.intensity)));
+			int baseCd = Math.max(38, (int) ((150 - stage * 24) / Math.max(0.3, cfg.intensity)));
 			session.cooldownMajor = world.getRandom().nextBetween(baseCd, baseCd + 65);
 		}
+
+		if (session.cooldownDecay <= 0 && cfg.worldDecay) {
+			WorldDecayManager.triggerRandomDecay(world, player, state, stage);
+			// Faster world collapse as sanity drops!
+			int baseDecay = switch (stage) {
+				case 1 -> 130;
+				case 2 -> 75;
+				case 3 -> 42;
+				default -> 24;
+			};
+			int scaled = Math.max(14, (int) (baseDecay / Math.max(0.3, cfg.intensity)));
+			session.cooldownDecay = world.getRandom().nextBetween(scaled, scaled + (stage >= 3 ? 18 : 40));
+		}
+	}
+
+	private static float computeSanityDeltaPerSecond(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state,
+	                                                 PlayerSession session, long worldDay, UnsavedConfig cfg) {
+		float delta = 0.0f;
+		BlockPos bp = player.getBlockPos();
+		int light = world.getLightLevel(bp);
+		boolean isNight = world.isNight();
+		boolean inGrace = worldDay < cfg.calmDays;
+
+		// --- Sanity DRAIN factors ---
+		if (light <= 4) {
+			delta -= 0.14f;
+		} else if (light <= 7) {
+			delta -= 0.05f;
+		}
+		if (player.getBlockY() < 20) {
+			delta -= 0.10f;
+		} else if (player.getBlockY() < 0) {
+			delta -= 0.08f;
+		}
+		if (isNight && world.isSkyVisible(bp)) {
+			delta -= 0.09f;
+		}
+		if (world.isRaining() && world.isSkyVisible(bp)) {
+			delta -= 0.05f;
+		}
+		if (player.getHealth() <= 8.0f && !player.isCreative()) {
+			delta -= 0.12f;
+		}
+		if (player.getHungerManager().getFoodLevel() <= 6 && !player.isCreative()) {
+			delta -= 0.10f;
+		}
+		if (session.afkSeconds >= 8 && light <= 7) {
+			delta -= 0.08f;
+		}
+		// Subtle growing pressure with advancing days
+		if (!inGrace) {
+			delta -= Math.min(0.12f, (worldDay - cfg.calmDays) * 0.015f);
+		}
+		// Nearby fire/lava/magma drains sanity subtly
+		int hazards = 0;
+		for (BlockPos check : BlockPos.iterate(bp.add(-5, -2, -5), bp.add(5, 2, 5))) {
+			Block b = world.getBlockState(check).getBlock();
+			if (b == Blocks.LAVA || b == Blocks.FIRE || b == Blocks.SOUL_FIRE || b == Blocks.MAGMA_BLOCK) {
+				hazards++;
+				if (hazards >= 3) break;
+			}
+		}
+		if (hazards > 0) {
+			delta -= Math.min(0.12f, hazards * 0.04f);
+		}
+
+		// --- Sanity RESTORE factors (comfort anchors!) ---
+		if (light >= 12 && !isNight && bp.getY() >= 58) {
+			delta += 0.10f;
+		}
+		if (player.getHungerManager().getFoodLevel() >= 18 && player.getHealth() >= 18.0f) {
+			delta += 0.04f;
+		}
+		// Warm light & home comfort
+		if (state.basePos != null && bp.getSquaredDistance(state.basePos) < 16 * 16 && light >= 10) {
+			delta += 0.10f;
+		}
+		boolean nearCampfire = false;
+		boolean nearJukebox = false;
+		for (BlockPos check : BlockPos.iterate(bp.add(-6, -2, -6), bp.add(6, 2, 6))) {
+			Block b = world.getBlockState(check).getBlock();
+			if (b == Blocks.CAMPFIRE || b == Blocks.SOUL_CAMPFIRE) {
+				nearCampfire = true;
+			} else if (b == Blocks.JUKEBOX) {
+				nearJukebox = true;
+			}
+		}
+		if (nearCampfire) delta += 0.42f;
+		if (nearJukebox) delta += 0.35f;
+
+		// Nearby tamed pet (wolf/cat/parrot) calms the player
+		Box petBox = player.getBoundingBox().expand(8.0);
+		List<TameableEntity> pets = world.getEntitiesByClass(
+				TameableEntity.class, petBox,
+				p -> p.isTamed() && player.getUuid().equals(p.getOwnerUuid())
+		);
+		if (!pets.isEmpty()) {
+			delta += 0.25f;
+		}
+
+		// During initial calm days keep sanity from dropping too fast
+		if (inGrace && delta < 0f) {
+			delta *= 0.25f;
+		}
+
+		return delta < 0f ? delta * (float) cfg.intensity : delta;
 	}
 
 	private static void triggerMinorAnomaly(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state, PlayerSession session, int stage) {
@@ -273,7 +397,7 @@ public class HorrorDirector {
 			case 2 -> {
 				if (UnsavedConfig.INSTANCE.uiGaslighting) {
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FAKE_CREEPER, 25, stage, ""));
-					state.addDread(3.0f);
+					state.addSanity(-3.0f);
 				}
 			}
 			case 3 -> {
@@ -317,7 +441,7 @@ public class HorrorDirector {
 
 	private static void startAudioVacuum(ServerPlayerEntity player, PlayerSession session, int durationTicks) {
 		session.audioVacuumTicks = durationTicks;
-		session.vacuumEndSoundType = 1; // door creak behind player
+		session.vacuumEndSoundType = 1;
 		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.AUDIO_VACUUM, durationTicks, 1, ""));
 	}
 
@@ -355,7 +479,6 @@ public class HorrorDirector {
 	}
 
 	public static boolean spawnDoppelganger(ServerWorld world, ServerPlayerEntity player, int mode) {
-		// Prevent flooding multiple doppelgängers
 		Box search = player.getBoundingBox().expand(80.0);
 		if (!world.getEntitiesByClass(DoppelgangerEntity.class, search, e -> true).isEmpty()) {
 			return false;

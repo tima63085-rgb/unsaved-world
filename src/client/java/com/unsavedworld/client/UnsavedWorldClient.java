@@ -29,6 +29,9 @@ public class UnsavedWorldClient implements ClientModInitializer {
 
 		ClientPlayNetworking.registerGlobalReceiver(HorrorStatePayload.ID, (payload, context) -> context.client().execute(() -> {
 			ClientHorrorState.dread = payload.dread();
+			ClientHorrorState.sanity = payload.sanity();
+			ClientHorrorState.sanityDelta = payload.sanityDelta();
+			ClientHorrorState.showSanityBar = payload.showSanityBar();
 			ClientHorrorState.stage = payload.stage();
 			ClientHorrorState.fogFactor = payload.fogFactor();
 			ClientHorrorState.crimsonSky = payload.crimsonSky();
@@ -120,6 +123,9 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			}
 		}
 
+		// Smoothly interpolate displayed sanity bar value
+		ClientHorrorState.displaySanity += (ClientHorrorState.sanity - ClientHorrorState.displaySanity) * 0.14f;
+
 		// Drifting F3 coordinate offset when dread is high (Stage 2+)
 		if (ClientHorrorState.stage >= 2 && ClientHorrorState.dread >= 35f) {
 			double t = client.world.getTime() * 0.02;
@@ -189,13 +195,18 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			context.fill(slotX, slotY, slotX + 18, slotY + 18, (alpha << 24) | 0x050505);
 		}
 
-		// Subtle whisper text above hotbar
+		// Sanity bar cleanly positioned above hotbar / survival bars
+		if (ClientHorrorState.showSanityBar && !client.player.isSpectator()) {
+			renderSanityBar(context, client, w, h);
+		}
+
+		// Subtle whisper text above sanity bar
 		if (ClientHorrorState.whisperTicks > 0 && ClientHorrorState.whisperText != null) {
 			float fade = Math.min(1f, ClientHorrorState.whisperTicks / 25f);
 			int alpha = (int) (fade * 220);
 			int color = (alpha << 24) | 0xD8D0D0;
 			int textW = client.textRenderer.getWidth(ClientHorrorState.whisperText);
-			context.drawTextWithShadow(client.textRenderer, ClientHorrorState.whisperText, (w - textW) / 2, h - 62, color);
+			context.drawTextWithShadow(client.textRenderer, ClientHorrorState.whisperText, (w - textW) / 2, h - 78, color);
 		}
 
 		// Eyelid screen blink fade
@@ -214,6 +225,119 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			int sw = client.textRenderer.getWidth(sub);
 			context.drawTextWithShadow(client.textRenderer, title, (w - tw) / 2, h / 2 - 14, 0xFFE5E5E5);
 			context.drawTextWithShadow(client.textRenderer, sub, (w - sw) / 2, h / 2 + 2, 0xFFB06060);
+		}
+	}
+
+	private void renderSanityBar(DrawContext context, MinecraftClient client, int w, int h) {
+		float sanity = MathHelper.clamp(ClientHorrorState.displaySanity, 0f, 100f);
+		boolean survival = client.interactionManager != null && client.interactionManager.hasStatusBars();
+		boolean hasTopRow = survival && (client.player.getArmor() > 0 || client.player.getAir() < client.player.getMaxAir());
+
+		int barWidth = 92;
+		int barHeight = 5;
+		int baseY = survival ? (hasTopRow ? h - 58 : h - 49) : h - 33;
+		int baseX = w / 2 - barWidth / 2;
+
+		// Low-sanity shake & glitch jitter
+		int shakeX = 0;
+		int shakeY = 0;
+		long time = client.world != null ? client.world.getTime() : 0L;
+		if (sanity < 20f) {
+			shakeX = (int) Math.round(Math.sin(time * 2.1) * 2.0);
+			shakeY = (time % 5 == 0) ? (time % 2 == 0 ? 1 : -1) : 0;
+		} else if (sanity < 38f && time % 3 == 0) {
+			shakeX = (time % 6 == 0) ? 1 : -1;
+		}
+		int x = baseX + shakeX;
+		int y = baseY + shakeY;
+
+		// Color shifts cleanly from calm teal -> amber -> orange -> crimson
+		int fillColor;
+		int fillColorDark;
+		int eyeAccent;
+		if (sanity >= 65f) {
+			fillColor = 0xFF4FD1C5;
+			fillColorDark = 0xFF2B8A82;
+			eyeAccent = 0xFF81E6D9;
+		} else if (sanity >= 40f) {
+			fillColor = 0xFFE6B84D;
+			fillColorDark = 0xFF9E7420;
+			eyeAccent = 0xFFFBD38D;
+		} else if (sanity >= 20f) {
+			fillColor = 0xFFDD6B20;
+			fillColorDark = 0xFF8C3B0C;
+			eyeAccent = 0xFFF6AD55;
+		} else {
+			boolean pulse = (time / 4) % 2 == 0;
+			fillColor = pulse ? 0xFFC52222 : 0xFF8B1414;
+			fillColorDark = 0xFF4A0A0A;
+			eyeAccent = pulse ? 0xFFFF7A7A : 0xFFDD4444;
+		}
+
+		// Pixel eye icon to the left of the bar (9x7)
+		int ex = x - 13;
+		int ey = y - 1;
+		context.fill(ex + 1, ey, ex + 8, ey + 7, 0xCC0D0B0E);
+		context.fill(ex, ey + 1, ex + 9, ey + 6, 0xCC0D0B0E);
+		if (sanity >= 65f) {
+			// Calm open eye
+			context.fill(ex + 1, ey + 2, ex + 8, ey + 5, 0xFF1F2428);
+			context.fill(ex + 2, ey + 2, ex + 7, ey + 5, eyeAccent);
+			context.fill(ex + 4, ey + 3, ex + 5, ey + 4, 0xFF0A0D10);
+		} else if (sanity >= 40f) {
+			// Narrowed anxious eye
+			context.fill(ex + 1, ey + 3, ex + 8, ey + 4, eyeAccent);
+			context.fill(ex + 4, ey + 3, ex + 5, ey + 4, 0xFF0A0D10);
+		} else {
+			// Wide bloodshot / glitched eye
+			context.fill(ex + 1, ey + 1, ex + 8, ey + 6, 0xFF190709);
+			int pupilShift = sanity < 20f ? ((time % 7 == 0) ? 1 : (time % 11 == 0 ? -1 : 0)) : 0;
+			context.fill(ex + 2, ey + 2, ex + 7, ey + 5, eyeAccent);
+			context.fill(ex + 4 + pupilShift, ey + 3, ex + 5 + pupilShift, ey + 4, 0xFF050203);
+		}
+
+		// Bar frame & translucent background
+		context.fill(x - 1, y - 1, x + barWidth + 1, y + barHeight + 1, 0xCC0A080C);
+		context.fill(x, y, x + barWidth, y + barHeight, 0xB319151C);
+
+		// Segmented fill (classic crisp Minecraft bar look)
+		int fillW = Math.round((sanity / 100f) * barWidth);
+		if (fillW > 0) {
+			context.fill(x, y, x + fillW, y + 3, fillColor);
+			context.fill(x, y + 3, x + fillW, y + barHeight, fillColorDark);
+		}
+		for (int sx = 10; sx < barWidth; sx += 10) {
+			context.fill(x + sx, y, x + sx + 1, y + barHeight, 0x55000000);
+		}
+
+		// Occasional blackout glitch slice at critical sanity
+		if (sanity < 20f && (time % 9 == 0)) {
+			int gx = x + (int) ((time * 13) % Math.max(1, barWidth - 14));
+			context.fill(gx, y, gx + 12, y + barHeight, 0xE6050304);
+		}
+
+		// Compact percentage + trend arrow to the right of the bar
+		String pct;
+		if (sanity < 12f && time % 12 < 3) {
+			pct = "??%";
+		} else {
+			pct = Math.round(sanity) + "%";
+		}
+		String trend = "";
+		int trendColor = 0xFFFFFFFF;
+		if (ClientHorrorState.sanityDelta > 0.08f) {
+			trend = " ▲";
+			trendColor = 0xFF68D391;
+		} else if (ClientHorrorState.sanityDelta < -0.10f) {
+			trend = " ▼";
+			trendColor = 0xFFFC8181;
+		}
+
+		int tx = x + barWidth + 4;
+		int ty = y - 1;
+		context.drawTextWithShadow(client.textRenderer, pct, tx, ty, sanity < 20f ? 0xFFFF8888 : 0xFFE2E8F0);
+		if (!trend.isEmpty()) {
+			context.drawTextWithShadow(client.textRenderer, trend, tx + client.textRenderer.getWidth(pct), ty, trendColor);
 		}
 	}
 

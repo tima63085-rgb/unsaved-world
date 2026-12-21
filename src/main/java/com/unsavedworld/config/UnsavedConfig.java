@@ -32,10 +32,14 @@ public class UnsavedConfig {
 	public boolean audioVacuum = true;
 	public boolean fakeMessages = true;
 	public boolean dreadDamage = true;
+	public boolean worldDecay = true;
+	public boolean showSanityBar = true;
 
 	public boolean safeAfkMovement = true;
 	public boolean allowDoorBreaking = true;
 	public boolean allowLiminalStructures = true;
+	public boolean allowDestructiveDecay = true;
+	public int decayRadius = 18;
 
 	public static void load() {
 		if (Files.exists(PATH)) {
