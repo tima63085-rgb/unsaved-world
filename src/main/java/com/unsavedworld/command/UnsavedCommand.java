@@ -42,7 +42,10 @@ public class UnsavedCommand {
 			"blink", "disconnect_flash", "whisper",
 			"decay", "sinkhole", "fire", "explosion", "fissure", "blight", "collapse",
 			"house_intact", "house_burning", "house_cutoff", "house_mimic",
-			"owner", "miner", "finale"
+			"owner", "miner", "finale",
+			"doppelganger_lunge", "doppelganger_runby", "doppelganger_bed",
+			"floor_drop", "torch_wave", "fake_coords", "block_echo", "double_step",
+			"ghost_item", "black_sun"
 	);
 
 	private static final SuggestionProvider<ServerCommandSource> EVENT_SUGGESTIONS =
@@ -188,6 +191,16 @@ public class UnsavedCommand {
 			}
 			case "miner" -> HorrorDirector.spawnDistortedMiner(world, player);
 			case "finale" -> { FinalePuzzleManager.activateFinale(world, player, state); yield true; }
+			case "doppelganger_lunge" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_LUNGE);
+			case "doppelganger_runby" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_RUNBY);
+			case "doppelganger_bed" -> HorrorDirector.spawnDoppelganger(world, player, DoppelgangerEntity.MODE_BED_GHOST);
+			case "floor_drop" -> { HorrorDirector.triggerFakeFloorDrop(world, player); yield true; }
+			case "torch_wave" -> HorrorDirector.triggerTorchWave(world, player) > 0;
+			case "fake_coords" -> { HorrorDirector.sendFakeCoordChat(player, world); yield true; }
+			case "block_echo" -> send(player, HorrorEffectType.BLOCK_ECHO, 15, 0, "");
+			case "double_step" -> send(player, HorrorEffectType.DOUBLE_STEP, 15, 0, "");
+			case "ghost_item" -> send(player, HorrorEffectType.GHOST_HELD_ITEM, 16, 1, "");
+			case "black_sun" -> send(player, HorrorEffectType.BLACK_SUN_FREEZE, 80, 1, "");
 			default -> {
 				source.sendError(Text.literal("Unknown event: " + event));
 				yield false;

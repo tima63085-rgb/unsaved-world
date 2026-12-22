@@ -48,7 +48,7 @@ public class HouseStructureManager {
 	public static boolean spawnHouseNear(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state, int type) {
 		if (!UnsavedConfig.INSTANCE.foundHouses) return false;
 		Random rng = world.getRandom();
-		BlockPos spot = pickFlatSpot(world, player, rng, 18, 34);
+		BlockPos spot = pickFlatSpot(world, player, state.basePos, rng, 18, 34);
 		if (spot == null) return false;
 
 		Direction doorFacing = Direction.Type.HORIZONTAL.random(rng);
@@ -222,13 +222,18 @@ public class HouseStructureManager {
 		return book;
 	}
 
-	private static BlockPos pickFlatSpot(ServerWorld world, ServerPlayerEntity player, Random rng, int minDist, int maxDist) {
+	private static BlockPos pickFlatSpot(ServerWorld world, ServerPlayerEntity player, BlockPos basePos, Random rng, int minDist, int maxDist) {
 		BlockPos origin = player.getBlockPos();
-		for (int attempt = 0; attempt < 24; attempt++) {
+		for (int attempt = 0; attempt < 28; attempt++) {
 			double angle = rng.nextDouble() * Math.PI * 2.0;
 			double dist = minDist + rng.nextDouble() * (maxDist - minDist);
 			int x = origin.getX() + (int) Math.round(Math.cos(angle) * dist);
 			int z = origin.getZ() + (int) Math.round(Math.sin(angle) * dist);
+			if (basePos != null) {
+				double bdx = x - basePos.getX();
+				double bdz = z - basePos.getZ();
+				if (bdx * bdx + bdz * bdz < 18 * 18) continue;
+			}
 			for (int dy = 6; dy >= -6; dy--) {
 				BlockPos p = new BlockPos(x, origin.getY() + dy, z);
 				if (world.getBlockState(p).isSolidBlock(world, p) && world.getBlockState(p.up()).isAir() && world.getBlockState(p.up(2)).isAir()) {

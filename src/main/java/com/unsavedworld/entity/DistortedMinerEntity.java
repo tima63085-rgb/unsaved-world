@@ -212,6 +212,9 @@ public class DistortedMinerEntity extends PathAwareEntity {
 		super.writeCustomDataToNbt(nbt);
 		nbt.putInt("Alive", ticksAlive);
 		nbt.putInt("Dir", mineDir.getHorizontal());
+		nbt.putInt("Mined", blocksMined);
+		nbt.putBoolean("Caught", caught);
+		nbt.putInt("FreezeTicks", caughtFreezeTicks);
 		if (targetPlayerId != null) {
 			nbt.putUuid("Target", targetPlayerId);
 		}
@@ -222,6 +225,9 @@ public class DistortedMinerEntity extends PathAwareEntity {
 		super.readCustomDataFromNbt(nbt);
 		ticksAlive = nbt.getInt("Alive");
 		mineDir = Direction.fromHorizontal(nbt.getInt("Dir"));
+		blocksMined = nbt.getInt("Mined");
+		caught = nbt.getBoolean("Caught");
+		caughtFreezeTicks = nbt.getInt("FreezeTicks");
 		if (nbt.containsUuid("Target")) {
 			targetPlayerId = nbt.getUuid("Target");
 		}

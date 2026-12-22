@@ -87,12 +87,19 @@ public class UnsavedWorldMod implements ModInitializer {
 				UnsavedCommand.register(dispatcher)
 		);
 
+		net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(server ->
+				HorrorDirector.resetAllSessions()
+		);
+
 		ServerTickEvents.END_SERVER_TICK.register(HorrorDirector::tickServer);
 
 		UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> {
 			if (!world.isClient && player instanceof ServerPlayerEntity sp && world instanceof ServerWorld sw) {
 				var block = sw.getBlockState(hitResult.getBlockPos()).getBlock();
 				UnsavedWorldState state = UnsavedWorldState.get(sw);
+				if (block instanceof net.minecraft.block.DoorBlock && HorrorDirector.shouldJamDoor(sw, sp, hitResult.getBlockPos())) {
+					return ActionResult.FAIL;
+				}
 				if (block instanceof CraftingTableBlock || block instanceof FurnaceBlock) {
 					state.setBasePos(hitResult.getBlockPos());
 				} else if (block instanceof ChestBlock) {
@@ -106,13 +113,14 @@ public class UnsavedWorldMod implements ModInitializer {
 		});
 
 		PlayerBlockBreakEvents.AFTER.register((world, player, pos, stateBlock, blockEntity) -> {
-			if (!world.isClient && world instanceof ServerWorld sw) {
+			if (!world.isClient && world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
 				UnsavedWorldState state = UnsavedWorldState.get(sw);
 				if (pos.getY() < 20) {
 					state.addMemory("MINED_DEEP", pos, sw.getTime());
 				} else if (stateBlock.isOf(Blocks.TORCH)) {
 					state.addMemory("LEFT_TORCH", pos, sw.getTime());
 				}
+				HorrorDirector.scheduleBlockBreakEcho(sw, sp);
 			}
 		});
 

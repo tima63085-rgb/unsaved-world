@@ -18,7 +18,11 @@ public enum HorrorEffectType {
 	CAMERA_LOCK_LOOK,
 	CAMERA_UNLOCK,
 	FINALE_SAVING_99,
-	FINALE_KILL_CLIENT;
+	FINALE_KILL_CLIENT,
+	BLOCK_ECHO,
+	DOUBLE_STEP,
+	GHOST_HELD_ITEM,
+	BLACK_SUN_FREEZE;
 
 	public static HorrorEffectType byOrdinal(int ordinal) {
 		HorrorEffectType[] values = values();

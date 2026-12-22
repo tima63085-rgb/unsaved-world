@@ -48,6 +48,10 @@ public class ClientHorrorState {
 	public static int finaleSavingTicks = 0;
 	public static String finaleSavingText = "";
 
+	// v1.1.0 new visual effects
+	public static int ghostItemTicks = 0;
+	public static int blackSunTicks = 0;
+
 	public static void reset() {
 		dread = 0f;
 		sanity = 100f;
@@ -57,6 +61,8 @@ public class ClientHorrorState {
 		cameraLockTicks = 0;
 		finaleSavingTicks = 0;
 		finaleSavingText = "";
+		ghostItemTicks = 0;
+		blackSunTicks = 0;
 		fogFactor = 0f;
 		crimsonSky = 0f;
 		heartbeatActive = false;

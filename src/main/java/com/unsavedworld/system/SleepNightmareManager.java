@@ -87,7 +87,9 @@ public class SleepNightmareManager {
 
 		// Sign telling them they never woke up
 		BaseMemoryManager.placeSignAt(world, center.add(0, 1, -2), yaw + 180.0f, "unsaved_world.sign.slept_1", "unsaved_world.sign.slept_2");
-		// Sealed iron door frame pointing nowhere
-		world.setBlockState(center.add(-3, 1, 0), Blocks.IRON_DOOR.getDefaultState(), Block.NOTIFY_ALL);
+		// Sealed iron door frame pointing nowhere (both halves)
+		BlockPos ironDoorPos = center.add(-3, 1, 0);
+		world.setBlockState(ironDoorPos, Blocks.IRON_DOOR.getDefaultState().with(net.minecraft.block.DoorBlock.HALF, net.minecraft.block.enums.DoubleBlockHalf.LOWER), Block.NOTIFY_ALL);
+		world.setBlockState(ironDoorPos.up(), Blocks.IRON_DOOR.getDefaultState().with(net.minecraft.block.DoorBlock.HALF, net.minecraft.block.enums.DoubleBlockHalf.UPPER), Block.NOTIFY_ALL);
 	}
 }

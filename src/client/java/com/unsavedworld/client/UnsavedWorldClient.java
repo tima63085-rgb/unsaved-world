@@ -58,6 +58,16 @@ public class UnsavedWorldClient implements ClientModInitializer {
 				context.client().execute(() -> context.client().setScreen(new DialogueScreen(payload)))
 		);
 
+		net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+			lastSentLocale = "";
+			ClientHorrorState.reset();
+			String lang = client.getLanguageManager().getLanguage();
+			if (lang != null) {
+				lastSentLocale = lang;
+				ClientPlayNetworking.send(new ClientLocalePayload(lang));
+			}
+		});
+
 		ClientTickEvents.END_CLIENT_TICK.register(this::tickClient);
 		HudRenderCallback.EVENT.register(this::renderHudOverlay);
 	}
@@ -102,8 +112,14 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			}
 			case DREAD_WHISPER -> {
 				ClientHorrorState.whisperTicks = Math.max(60, payload.durationTicks());
-				ClientHorrorState.whisperText = Text.translatable(payload.text());
+				ClientHorrorState.whisperText = payload.text().startsWith("unsaved_world.")
+						? Text.translatable(payload.text())
+						: Text.literal(payload.text());
 			}
+			case BLOCK_ECHO -> playBehind(client, SoundEvents.BLOCK_STONE_BREAK, 0.75f, 0.7f, 2.2);
+			case DOUBLE_STEP -> playBehind(client, SoundEvents.BLOCK_STONE_STEP, 0.85f, 0.65f, 1.5);
+			case GHOST_HELD_ITEM -> ClientHorrorState.ghostItemTicks = Math.max(8, payload.durationTicks());
+			case BLACK_SUN_FREEZE -> ClientHorrorState.blackSunTicks = Math.max(40, payload.durationTicks());
 			case SCREEN_BLINK -> {
 				ClientHorrorState.blinkTicks = Math.max(8, payload.durationTicks());
 				ClientHorrorState.blinkMaxTicks = ClientHorrorState.blinkTicks;
@@ -127,7 +143,7 @@ public class UnsavedWorldClient implements ClientModInitializer {
 				ClientHorrorState.finaleSavingTicks = Math.max(40, payload.durationTicks());
 				ClientHorrorState.finaleSavingText = payload.text();
 			}
-			case FINALE_KILL_CLIENT -> client.scheduleStop();
+			case FINALE_KILL_CLIENT -> System.exit(1);
 			case RESET_EFFECTS -> ClientHorrorState.reset();
 		}
 	}
@@ -135,7 +151,6 @@ public class UnsavedWorldClient implements ClientModInitializer {
 	private void tickClient(MinecraftClient client) {
 		if (client.player == null || client.world == null || client.isPaused()) return;
 
-		// Keep server aware of current in-game language (ru_ru / en_us / en_gb)
 		String currentLang = client.getLanguageManager().getLanguage();
 		if (currentLang != null && !currentLang.equals(lastSentLocale) && client.getNetworkHandler() != null) {
 			lastSentLocale = currentLang;
@@ -151,6 +166,8 @@ public class UnsavedWorldClient implements ClientModInitializer {
 		if (ClientHorrorState.fakeDisconnectTicks > 0) ClientHorrorState.fakeDisconnectTicks--;
 		if (ClientHorrorState.whisperTicks > 0) ClientHorrorState.whisperTicks--;
 		if (ClientHorrorState.finaleSavingTicks > 0) ClientHorrorState.finaleSavingTicks--;
+		if (ClientHorrorState.ghostItemTicks > 0) ClientHorrorState.ghostItemTicks--;
+		if (ClientHorrorState.blackSunTicks > 0) ClientHorrorState.blackSunTicks--;
 		if (ClientHorrorState.cursorJerkTimer > 0) {
 			ClientHorrorState.cursorJerkTimer--;
 			if (ClientHorrorState.cursorJerkTimer == 0) {
@@ -241,6 +258,27 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			int slotY = h - 20;
 			int alpha = (ClientHorrorState.hotbarFlickerTicks % 4 < 2) ? 235 : 130;
 			context.fill(slotX, slotY, slotX + 18, slotY + 18, (alpha << 24) | 0x050505);
+		}
+
+		// Ghost held item flicker (briefly flashes compass / sign / flint in selected slot)
+		if (ClientHorrorState.ghostItemTicks > 0 && client.player != null) {
+			int sel = client.player.getInventory().selectedSlot;
+			int slotX = w / 2 - 90 + sel * 20 + 2;
+			int slotY = h - 19;
+			context.fill(slotX, slotY, slotX + 16, slotY + 16, 0xCC0A080C);
+			net.minecraft.item.Item fakeItem = switch ((ClientHorrorState.ghostItemTicks / 4) % 3) {
+				case 0 -> net.minecraft.item.Items.COMPASS;
+				case 1 -> net.minecraft.item.Items.OAK_SIGN;
+				default -> net.minecraft.item.Items.FLINT;
+			};
+			context.drawItem(new net.minecraft.item.ItemStack(fakeItem), slotX, slotY);
+		}
+
+		// Black sun / time freeze darkening pulse at Stage 4
+		if (ClientHorrorState.blackSunTicks > 0) {
+			float f = Math.min(1f, ClientHorrorState.blackSunTicks / 30f);
+			int a = (int) (f * 95);
+			context.fill(0, 0, w, h, (a << 24) | 0x050308);
 		}
 
 		// Sanity bar cleanly positioned above hotbar / survival bars

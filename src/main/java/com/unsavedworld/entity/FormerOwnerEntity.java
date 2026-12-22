@@ -315,6 +315,8 @@ public class FormerOwnerEntity extends PathAwareEntity {
 	public void writeCustomDataToNbt(NbtCompound nbt) {
 		super.writeCustomDataToNbt(nbt);
 		nbt.putInt("Scenario", scenarioId);
+		nbt.putInt("Step", dialogueStep);
+		nbt.putInt("StepTicks", stepTicks);
 		nbt.putString("OwnerName", ownerName);
 		nbt.putString("Lang", langCode);
 		if (targetPlayerId != null) {
@@ -326,6 +328,8 @@ public class FormerOwnerEntity extends PathAwareEntity {
 	public void readCustomDataFromNbt(NbtCompound nbt) {
 		super.readCustomDataFromNbt(nbt);
 		scenarioId = nbt.getInt("Scenario");
+		dialogueStep = nbt.getInt("Step");
+		stepTicks = nbt.getInt("StepTicks");
 		ownerName = nbt.contains("OwnerName") ? nbt.getString("OwnerName") : "save_err_02";
 		langCode = nbt.contains("Lang") ? nbt.getString("Lang") : "ru_ru";
 		if (nbt.containsUuid("Target")) {

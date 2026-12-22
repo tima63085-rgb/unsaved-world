@@ -35,6 +35,14 @@ public class FinalePuzzleManager {
 	private static long endingTriggerTick = -1;
 	private static String endingMessage = "";
 	private static boolean pendingEndExecution = false;
+	private static boolean shutdownHookRegistered = false;
+
+	public static void resetRuntimeState() {
+		endingTriggerTick = -1;
+		endingMessage = "";
+		pendingEndExecution = false;
+		shutdownHookRegistered = false;
+	}
 
 	public static void activateFinale(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state) {
 		if (!UnsavedConfig.INSTANCE.finaleEnabled || state.finaleActive) return;
@@ -58,7 +66,6 @@ public class FinalePuzzleManager {
 		state.finaleFilesCount = 3;
 		state.markDirty();
 
-		// Force silence and lock atmosphere
 		HorrorDirector.startAudioVacuum(player, 20 * 10);
 
 		String hint = ru
@@ -66,18 +73,24 @@ public class FinalePuzzleManager {
 				: "check your files. 3 days. type it in chat.";
 		player.sendMessage(Text.literal(hint).formatted(Formatting.DARK_RED), false);
 
-		// Optional IP display (read locally or masked with safeIp, never sent anywhere externally)
 		if (UnsavedConfig.INSTANCE.showIpInFinale) {
 			String shownIp = resolveDisplayedIp();
 			player.sendMessage(Text.literal("[err] " + shownIp).formatted(Formatting.GRAY), false);
 		}
 
-		// Save world immediately under real name so timer persists across quits
-		world.getServer().saveAll(false, true, true);
+		// Persist state cleanly on the next server tick
+		world.getServer().execute(() -> world.getServer().saveAll(false, false, true));
 	}
 
 	public static void tickFinale(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state) {
 		if (!state.finaleActive) return;
+
+		// Recover cleanly if player quit during "Saving world... 99%" and rejoined
+		if (state.finaleEndingStarted && !pendingEndExecution) {
+			boolean ru = state.finaleLang.startsWith("ru");
+			beginEndingSequence(world.getServer(), player, state, ru ? "на что ты надеялся?" : "what did you expect?");
+			return;
+		}
 
 		if (pendingEndExecution && world.getServer().getTicks() >= endingTriggerTick) {
 			pendingEndExecution = false;
@@ -94,7 +107,6 @@ public class FinalePuzzleManager {
 			return;
 		}
 
-		// Subtle reminder every ~10 minutes (12000 ticks) without spoiling where or how
 		if (world.getTime() - state.lastHintTick >= 12000) {
 			state.lastHintTick = world.getTime();
 			state.markDirty();
@@ -117,21 +129,24 @@ public class FinalePuzzleManager {
 
 		if (normalized.equals(expected) || normalized.equals(expected.replace("ё", "е"))) {
 			boolean ru = state.finaleLang.startsWith("ru");
-			beginEndingSequence(server, player, state, ru ? "на что ты надеялся?" : "what did you expect?");
+			String finalLine = ru ? "на что ты надеялся?" : "what did you expect?";
+			// Defer heavy save + packet sequence onto server tick so chat handler never stalls
+			server.execute(() -> beginEndingSequence(server, player, state, finalLine));
 			return false;
 		}
 		return true;
 	}
 
 	private static void beginEndingSequence(MinecraftServer server, ServerPlayerEntity player, UnsavedWorldState state, String finalLine) {
+		if (pendingEndExecution) return;
 		state.finaleEndingStarted = true;
 		state.markDirty();
 		endingMessage = finalLine;
 
 		player.sendMessage(Text.literal(endingMessage).formatted(Formatting.RED), false);
-		server.saveAll(false, true, true);
+		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_SAVING_99, 80, 1, endingMessage));
 
-		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_SAVING_99, 60, 1, endingMessage));
+		// Trigger save once without blocking on full flush loop
 		pendingEndExecution = true;
 		endingTriggerTick = server.getTicks() + 50;
 	}
@@ -139,37 +154,44 @@ public class FinalePuzzleManager {
 	private static void executeWorldRemovalAndExit(MinecraftServer server, ServerPlayerEntity player) {
 		Path saveRoot = server.getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
 		String worldFolderName = saveRoot.getFileName().toString();
+		boolean deleteWorld = UnsavedConfig.INSTANCE.allowWorldDeletion;
 
 		if (UnsavedConfig.INSTANCE.fakeCrashOnFinale) {
 			writeFakeCrashReport(worldFolderName);
 		}
 
-		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_KILL_CLIENT, 20, 1, worldFolderName));
+		// Register shutdown hook BEFORE exiting so we never race with session.lock
+		if (!shutdownHookRegistered) {
+			shutdownHookRegistered = true;
+			Path gameDir = FabricLoader.getInstance().getGameDir();
+			Path backupDir = gameDir.resolve("unsaved_backup").resolve(worldFolderName + "_" + System.currentTimeMillis());
 
-		Path gameDir = FabricLoader.getInstance().getGameDir();
-		Path backupDir = gameDir.resolve("unsaved_backup").resolve(worldFolderName + "_" + System.currentTimeMillis());
-
-		new Thread(() -> {
-			try {
-				Thread.sleep(900);
-				if (Files.exists(saveRoot)) {
-					if (UnsavedConfig.INSTANCE.allowWorldDeletion) {
-						deleteRecursively(saveRoot);
-					} else {
-						Files.createDirectories(backupDir.getParent());
-						Files.move(saveRoot, backupDir, StandardCopyOption.REPLACE_EXISTING);
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+				for (int attempt = 0; attempt < 10; attempt++) {
+					try {
+						if (!Files.exists(saveRoot)) return;
+						if (deleteWorld) {
+							deleteRecursively(saveRoot);
+						} else {
+							Files.createDirectories(backupDir.getParent());
+							Files.move(saveRoot, backupDir, StandardCopyOption.REPLACE_EXISTING);
+						}
+						return;
+					} catch (Exception e) {
+						try {
+							Thread.sleep(150);
+						} catch (InterruptedException ignored) {
+							return;
+						}
 					}
 				}
-			} catch (Exception e) {
-				UnsavedWorldMod.LOGGER.warn("Finale save handling failed", e);
-			}
-		}, "unsaved-world-finale").start();
+			}, "unsaved-world-finale-cleanup"));
+		}
+
+		// Tell client to exit cleanly without scheduleStop() hang
+		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_KILL_CLIENT, 20, 1, worldFolderName));
 	}
 
-	/**
-	 * Scatters the 3 puzzle files across different user/game locations (Desktop, Documents, world save)
-	 * with random filenames hiding order + cipher/shift. No spoiler readme file.
-	 */
 	private static void generateScatteredFiles(MinecraftServer server, String[] words, boolean ru) {
 		Path gameDir = FabricLoader.getInstance().getGameDir();
 		Path userHome = Path.of(System.getProperty("user.home", gameDir.toString()));
@@ -180,7 +202,7 @@ public class FinalePuzzleManager {
 		Path worldDir = resolveWritableDir(saveRoot, gameDir.resolve("config"));
 
 		Random rng = new Random();
-		int shift = 5 + rng.nextInt(9); // 05..13
+		int shift = 5 + rng.nextInt(9);
 
 		writeSafe(desktopDir.resolve(String.format("a32%s.txt", randomToken(rng, 4))),
 				encodeBase32(words[0].getBytes(StandardCharsets.UTF_8)) + "\n");

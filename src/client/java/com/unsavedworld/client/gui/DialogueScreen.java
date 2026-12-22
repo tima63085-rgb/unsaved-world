@@ -62,6 +62,12 @@ public class DialogueScreen extends Screen {
 
 	@Override
 	public boolean shouldCloseOnEsc() {
-		return false;
+		return true;
+	}
+
+	@Override
+	public void removed() {
+		super.removed();
+		com.unsavedworld.client.ClientHorrorState.cameraLockTicks = 0;
 	}
 }
