@@ -61,7 +61,7 @@ public class UnsavedCommand {
 					long day = world.getTimeOfDay() / 24000L;
 					int stage = state.computeStage(day, UnsavedConfig.INSTANCE.calmDays, UnsavedConfig.INSTANCE.calmOverride);
 					String mode = com.unsavedworld.system.WorldMode.detect(world.getServer()).name();
-					boolean svc = com.unsavedworld.compat.UnsavedVoiceChatPlugin.isAvailable();
+					boolean svc = com.unsavedworld.compat.VoiceChatCompat.isAvailable();
 					ctx.getSource().sendFeedback(() -> Text.literal(String.format(
 							"[UnsavedWorld] Mode: %s | SVC: %s | Day: %d | Sanity: %.1f/100 | Stage: %d | Trust: %d | Houses: %d | Finale: %s | SafeIP: %s",
 							mode, svc ? "ON" : "OFF", day, state.getSanity(), stage, state.ownerTrust,
@@ -211,7 +211,7 @@ public class UnsavedCommand {
 			case "voice_echo" -> {
 				ServerPlayerEntity other = com.unsavedworld.system.FakeFriendManager.pickOtherPlayer(world.getServer(), player);
 				java.util.UUID speaker = other != null ? other.getUuid() : player.getUuid();
-				yield com.unsavedworld.compat.UnsavedVoiceChatPlugin.replayVoiceEcho(speaker, player, player.getPos().add(0, -3, 0));
+				yield com.unsavedworld.compat.VoiceChatCompat.replayVoiceEcho(speaker, player, player.getPos().add(0, -3, 0));
 			}
 			default -> {
 				source.sendError(Text.literal("Unknown event: " + event));

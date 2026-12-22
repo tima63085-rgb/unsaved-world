@@ -464,7 +464,7 @@ public class HorrorDirector {
 				default -> {
 					ServerPlayerEntity other = FakeFriendManager.pickOtherPlayer(world.getServer(), player);
 					if (other != null) {
-						yield com.unsavedworld.compat.UnsavedVoiceChatPlugin.replayVoiceEcho(
+						yield com.unsavedworld.compat.VoiceChatCompat.replayVoiceEcho(
 								other.getUuid(), player, player.getPos().add(0, -3, 0));
 					}
 					yield false;

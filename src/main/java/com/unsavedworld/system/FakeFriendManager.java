@@ -108,13 +108,24 @@ public class FakeFriendManager {
 		float rad = (victim.getYaw() + (world.getRandom().nextBoolean() ? 180f : 0f)) * ((float) Math.PI / 180f);
 		double sx = victim.getX() - MathHelper.sin(rad) * dist;
 		double sz = victim.getZ() + MathHelper.cos(rad) * dist;
-		int sy = victim.getBlockY();
+		int sy = findSafeY(world, MathHelper.floor(sx), MathHelper.floor(sz), victim.getBlockY());
 
 		dop.refreshPositionAndAngles(sx, sy, sz, victim.getYaw() + 180f, 0f);
-		dop.configure(friend, mode, 20 * 24); // wears the friend's skin & equipment!
+		dop.configure(friend, mode, 20 * 24);
 		dop.setCustomName(Text.literal(friend.getGameProfile().getName()));
 		dop.setCustomNameVisible(true);
 		world.spawnEntity(dop);
 		return true;
+	}
+
+	private static int findSafeY(ServerWorld world, int x, int z, int refY) {
+		for (int dy = 4; dy >= -6; dy--) {
+			BlockPos p = new BlockPos(x, refY + dy, z);
+			if (world.getBlockState(p).isAir() && world.getBlockState(p.up()).isAir()
+					&& world.getBlockState(p.down()).isSolidBlock(world, p.down())) {
+				return p.getY();
+			}
+		}
+		return refY;
 	}
 }

@@ -61,6 +61,8 @@ public class FinalePuzzleManager {
 				? new String[]{"мир", "не", "сохранён"}
 				: new String[]{"save", "failed", "now"};
 		state.finaleAnswer = String.join(" ", words);
+		state.finaleFilesCount = 3;
+		state.markDirty();
 
 		// Trigger client-side scattered files (works on Singleplayer, LAN, and dedicated servers!)
 		String payloadData = String.join("|", words) + "|" + (ru ? "ru" : "en");
