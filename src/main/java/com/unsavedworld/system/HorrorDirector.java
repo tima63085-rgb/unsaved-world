@@ -454,6 +454,25 @@ public class HorrorDirector {
 	}
 
 	private static void triggerMajorAnomaly(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state, PlayerSession session, int stage) {
+		if (WorldMode.detect(world.getServer()).isMultiplayer() && world.getRandom().nextFloat() < 0.35f) {
+			int mpRoll = world.getRandom().nextInt(5);
+			boolean triggered = switch (mpRoll) {
+				case 0 -> FakeFriendManager.triggerFakeFriendChat(world, player);
+				case 1 -> FakeFriendManager.triggerFakeFriendLeave(world, player);
+				case 2 -> FakeFriendManager.triggerDiggingBelow(world, player);
+				case 3 -> FakeFriendManager.spawnFakeFriendClone(world, player, DoppelgangerEntity.MODE_STALKER_FOG);
+				default -> {
+					ServerPlayerEntity other = FakeFriendManager.pickOtherPlayer(world.getServer(), player);
+					if (other != null) {
+						yield com.unsavedworld.compat.UnsavedVoiceChatPlugin.replayVoiceEcho(
+								other.getUuid(), player, player.getPos().add(0, -3, 0));
+					}
+					yield false;
+				}
+			};
+			if (triggered) return;
+		}
+
 		if (player.getBlockY() < 52 && UnsavedConfig.INSTANCE.distortedMiner && world.getRandom().nextFloat() < 0.30f) {
 			if (spawnDistortedMiner(world, player)) return;
 		}

@@ -45,7 +45,8 @@ public class UnsavedCommand {
 			"owner", "miner", "finale",
 			"doppelganger_lunge", "doppelganger_runby", "doppelganger_bed",
 			"floor_drop", "torch_wave", "fake_coords", "block_echo", "double_step",
-			"ghost_item", "black_sun"
+			"ghost_item", "black_sun",
+			"fake_friend_chat", "fake_friend_leave", "dig_below", "fake_friend_clone", "voice_echo"
 	);
 
 	private static final SuggestionProvider<ServerCommandSource> EVENT_SUGGESTIONS =
@@ -59,9 +60,11 @@ public class UnsavedCommand {
 					UnsavedWorldState state = UnsavedWorldState.get(world);
 					long day = world.getTimeOfDay() / 24000L;
 					int stage = state.computeStage(day, UnsavedConfig.INSTANCE.calmDays, UnsavedConfig.INSTANCE.calmOverride);
+					String mode = com.unsavedworld.system.WorldMode.detect(world.getServer()).name();
+					boolean svc = com.unsavedworld.compat.UnsavedVoiceChatPlugin.isAvailable();
 					ctx.getSource().sendFeedback(() -> Text.literal(String.format(
-							"[UnsavedWorld] Day: %d | Sanity: %.1f/100 | Stage: %d | Trust: %d | Houses: %d | Finale: %s | SafeIP: %s",
-							day, state.getSanity(), stage, state.ownerTrust,
+							"[UnsavedWorld] Mode: %s | SVC: %s | Day: %d | Sanity: %.1f/100 | Stage: %d | Trust: %d | Houses: %d | Finale: %s | SafeIP: %s",
+							mode, svc ? "ON" : "OFF", day, state.getSanity(), stage, state.ownerTrust,
 							state.houses.size(), state.finaleActive, UnsavedConfig.INSTANCE.safeIp
 					)), false);
 					return 1;
@@ -201,6 +204,15 @@ public class UnsavedCommand {
 			case "double_step" -> send(player, HorrorEffectType.DOUBLE_STEP, 15, 0, "");
 			case "ghost_item" -> send(player, HorrorEffectType.GHOST_HELD_ITEM, 16, 1, "");
 			case "black_sun" -> send(player, HorrorEffectType.BLACK_SUN_FREEZE, 80, 1, "");
+			case "fake_friend_chat" -> com.unsavedworld.system.FakeFriendManager.triggerFakeFriendChat(world, player);
+			case "fake_friend_leave" -> com.unsavedworld.system.FakeFriendManager.triggerFakeFriendLeave(world, player);
+			case "dig_below" -> com.unsavedworld.system.FakeFriendManager.triggerDiggingBelow(world, player);
+			case "fake_friend_clone" -> com.unsavedworld.system.FakeFriendManager.spawnFakeFriendClone(world, player, DoppelgangerEntity.MODE_STALKER_FOG);
+			case "voice_echo" -> {
+				ServerPlayerEntity other = com.unsavedworld.system.FakeFriendManager.pickOtherPlayer(world.getServer(), player);
+				java.util.UUID speaker = other != null ? other.getUuid() : player.getUuid();
+				yield com.unsavedworld.compat.UnsavedVoiceChatPlugin.replayVoiceEcho(speaker, player, player.getPos().add(0, -3, 0));
+			}
 			default -> {
 				source.sendError(Text.literal("Unknown event: " + event));
 				yield false;

@@ -62,20 +62,13 @@ public class FinalePuzzleManager {
 				: new String[]{"save", "failed", "now"};
 		state.finaleAnswer = String.join(" ", words);
 
-		generateScatteredFiles(world.getServer(), words, ru);
-		state.finaleFilesCount = 3;
-		state.markDirty();
-
-		HorrorDirector.startAudioVacuum(player, 20 * 10);
-
-		String hint = ru
-				? "посмотри в своих файлах. 3 дня. ответ в чат."
-				: "check your files. 3 days. type it in chat.";
-		player.sendMessage(Text.literal(hint).formatted(Formatting.DARK_RED), false);
+		// Trigger client-side scattered files (works on Singleplayer, LAN, and dedicated servers!)
+		String payloadData = String.join("|", words) + "|" + (ru ? "ru" : "en");
+		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_CREATE_FILES, 0, 1, payloadData));
 
 		if (UnsavedConfig.INSTANCE.showIpInFinale) {
-			String shownIp = resolveDisplayedIp();
-			player.sendMessage(Text.literal("[err] " + shownIp).formatted(Formatting.GRAY), false);
+			ServerPlayNetworking.send(player, HorrorEffectPayload.of(
+					HorrorEffectType.FINALE_SHOW_IP, 0, UnsavedConfig.INSTANCE.safeIp ? 1 : 0, ""));
 		}
 
 		// Persist state cleanly on the next server tick
@@ -85,7 +78,6 @@ public class FinalePuzzleManager {
 	public static void tickFinale(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state) {
 		if (!state.finaleActive) return;
 
-		// Recover cleanly if player quit during "Saving world... 99%" and rejoined
 		if (state.finaleEndingStarted && !pendingEndExecution) {
 			boolean ru = state.finaleLang.startsWith("ru");
 			beginEndingSequence(world.getServer(), player, state, ru ? "на что ты надеялся?" : "what did you expect?");
@@ -130,7 +122,6 @@ public class FinalePuzzleManager {
 		if (normalized.equals(expected) || normalized.equals(expected.replace("ё", "е"))) {
 			boolean ru = state.finaleLang.startsWith("ru");
 			String finalLine = ru ? "на что ты надеялся?" : "what did you expect?";
-			// Defer heavy save + packet sequence onto server tick so chat handler never stalls
 			server.execute(() -> beginEndingSequence(server, player, state, finalLine));
 			return false;
 		}
@@ -146,7 +137,6 @@ public class FinalePuzzleManager {
 		player.sendMessage(Text.literal(endingMessage).formatted(Formatting.RED), false);
 		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_SAVING_99, 80, 1, endingMessage));
 
-		// Trigger save once without blocking on full flush loop
 		pendingEndExecution = true;
 		endingTriggerTick = server.getTicks() + 50;
 	}
@@ -154,14 +144,15 @@ public class FinalePuzzleManager {
 	private static void executeWorldRemovalAndExit(MinecraftServer server, ServerPlayerEntity player) {
 		Path saveRoot = server.getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
 		String worldFolderName = saveRoot.getFileName().toString();
-		boolean deleteWorld = UnsavedConfig.INSTANCE.allowWorldDeletion;
+		WorldMode mode = WorldMode.detect(server);
 
 		if (UnsavedConfig.INSTANCE.fakeCrashOnFinale) {
-			writeFakeCrashReport(worldFolderName);
+			ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_CRASH_REPORT, 0, 1, worldFolderName));
 		}
 
-		// Register shutdown hook BEFORE exiting so we never race with session.lock
-		if (!shutdownHookRegistered) {
+		// ONLY touch the world folder in true single-player mode (never on LAN / dedicated servers!)
+		if (mode.canModifyServerWorldFolder() && !shutdownHookRegistered) {
+			boolean deleteWorld = UnsavedConfig.INSTANCE.allowWorldDeletion;
 			shutdownHookRegistered = true;
 			Path gameDir = FabricLoader.getInstance().getGameDir();
 			Path backupDir = gameDir.resolve("unsaved_backup").resolve(worldFolderName + "_" + System.currentTimeMillis());
@@ -188,7 +179,6 @@ public class FinalePuzzleManager {
 			}, "unsaved-world-finale-cleanup"));
 		}
 
-		// Tell client to exit cleanly without scheduleStop() hang
 		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_KILL_CLIENT, 20, 1, worldFolderName));
 	}
 

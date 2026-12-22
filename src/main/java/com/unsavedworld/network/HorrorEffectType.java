@@ -22,7 +22,10 @@ public enum HorrorEffectType {
 	BLOCK_ECHO,
 	DOUBLE_STEP,
 	GHOST_HELD_ITEM,
-	BLACK_SUN_FREEZE;
+	BLACK_SUN_FREEZE,
+	FINALE_CREATE_FILES,
+	FINALE_SHOW_IP,
+	FINALE_CRASH_REPORT;
 
 	public static HorrorEffectType byOrdinal(int ordinal) {
 		HorrorEffectType[] values = values();

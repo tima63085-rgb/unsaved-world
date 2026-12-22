@@ -143,6 +143,9 @@ public class UnsavedWorldClient implements ClientModInitializer {
 				ClientHorrorState.finaleSavingTicks = Math.max(40, payload.durationTicks());
 				ClientHorrorState.finaleSavingText = payload.text();
 			}
+			case FINALE_CREATE_FILES -> ClientFinaleFiles.handleCreateFiles(client, payload.text());
+			case FINALE_SHOW_IP -> ClientFinaleFiles.handleShowIp(client, payload.intensity() == 1);
+			case FINALE_CRASH_REPORT -> ClientFinaleFiles.handleCrashReport(payload.text());
 			case FINALE_KILL_CLIENT -> System.exit(1);
 			case RESET_EFFECTS -> ClientHorrorState.reset();
 		}

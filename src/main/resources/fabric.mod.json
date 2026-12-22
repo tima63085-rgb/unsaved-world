@@ -16,6 +16,9 @@
     ],
     "client": [
       "com.unsavedworld.client.UnsavedWorldClient"
+    ],
+    "voicechat": [
+      "com.unsavedworld.compat.UnsavedVoiceChatPlugin"
     ]
   },
   "mixins": [
