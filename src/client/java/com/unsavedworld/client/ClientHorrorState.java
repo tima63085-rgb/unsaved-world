@@ -39,12 +39,24 @@ public class ClientHorrorState {
 	// Compass gaslighting jitter
 	public static float compassDrift = 0f;
 
+	// Camera lock for Former Owner & Distorted Miner encounters
+	public static int cameraLockTicks = 0;
+	public static float lockYaw = 0f;
+	public static float lockPitch = 0f;
+
+	// Finale fake "Saving world... 99%" screen
+	public static int finaleSavingTicks = 0;
+	public static String finaleSavingText = "";
+
 	public static void reset() {
 		dread = 0f;
 		sanity = 100f;
 		displaySanity = 100f;
 		sanityDelta = 0f;
 		stage = 0;
+		cameraLockTicks = 0;
+		finaleSavingTicks = 0;
+		finaleSavingText = "";
 		fogFactor = 0f;
 		crimsonSky = 0f;
 		heartbeatActive = false;

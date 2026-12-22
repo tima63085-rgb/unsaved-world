@@ -1,6 +1,7 @@
 package com.unsavedworld.system;
 
 import com.unsavedworld.config.UnsavedConfig;
+import com.unsavedworld.entity.DistortedMinerEntity;
 import com.unsavedworld.entity.DoppelgangerEntity;
 import com.unsavedworld.entity.ModEntities;
 import com.unsavedworld.network.HorrorEffectPayload;
@@ -19,6 +20,7 @@ import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
@@ -47,16 +49,23 @@ public class HorrorDirector {
 		int cooldownMajor = 45;
 		int cooldownMinor = 18;
 		int cooldownDecay = 35;
+		int cooldownHouse = 90;
 		boolean heartbeatActive = false;
 		float heartbeatAngle = 0f;
 		int heartbeatTimer = 0;
 		long lastTickHandled = -1;
+
+		// Cached environment scan (updated every 4 seconds instead of every second!)
+		int scanTimer = 0;
+		int cachedHazards = 0;
+		boolean cachedCampfire = false;
+		boolean cachedJukebox = false;
+		boolean cachedPetNearby = false;
 	}
 
 	public static void tickServer(MinecraftServer server) {
 		long tick = server.getTicks();
 
-		// Process scheduled ghost-block restores (phantom lava flash)
 		Iterator<PendingBlockRestore> it = PENDING_RESTORES.iterator();
 		while (it.hasNext()) {
 			PendingBlockRestore r = it.next();
@@ -74,8 +83,7 @@ public class HorrorDirector {
 			UnsavedWorldState state = UnsavedWorldState.get(world);
 			PlayerSession session = SESSIONS.computeIfAbsent(player.getUuid(), k -> new PlayerSession());
 
-			// Record player movement trail every 10 ticks for Doppelgänger replay
-			if (tick % 10 == 0 && !player.isSpectator()) {
+			if (tick % 10 == 0 && !player.isSpectator() && !state.finaleActive) {
 				state.addTrailSample(new UnsavedWorldState.TrailSample(
 						player.getX(), player.getY(), player.getZ(),
 						player.getYaw(), player.getPitch(),
@@ -83,16 +91,21 @@ public class HorrorDirector {
 				));
 			}
 
-			// Handle active audio vacuum countdown
 			if (session.audioVacuumTicks > 0) {
 				session.audioVacuumTicks--;
 				if (session.audioVacuumTicks == 0) {
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.BEHIND_FOOTSTEP, 10, session.vacuumEndSoundType, ""));
-					state.addSanity(-3.0f);
+					if (!state.finaleActive) {
+						state.addSanity(-3.0f);
+					}
 				}
 			}
 
-			// Every second (20 ticks) update sanity, world decay, state sync, and pacing
+			// Always tick active finale countdown quickly
+			if (state.finaleActive) {
+				FinalePuzzleManager.tickFinale(world, player, state);
+			}
+
 			if (tick % 20 == 0 && session.lastTickHandled != tick) {
 				session.lastTickHandled = tick;
 				tickPlayerSecond(world, player, state, session);
@@ -108,22 +121,30 @@ public class HorrorDirector {
 			state.setBasePos(player.getBlockPos());
 		}
 
-		// Update impostor mob stares and fake leave timers
+		// During 0% sanity finale, ALL normal events stop completely
+		if (state.finaleActive) {
+			ServerPlayNetworking.send(player, new HorrorStatePayload(
+					100f, 0f, 0f, 4, 0.72f, 0.5f, 0f, false, session.audioVacuumTicks, cfg.showSanityBar
+			));
+			return;
+		}
+
+		// Check if player walked into an unencountered intact found house
+		HouseStructureManager.tickHouseEncounters(world, player, state);
+
 		ImpostorMobManager.tickImpostors(world, player, state);
 		FakeMessageManager.tickFakeLeave(world, player, state);
 
-		// Instant sanity bonuses from eating food & penalties from taking damage
+		// Instant sanity bonuses/penalties from food & damage
 		int currentFood = player.getHungerManager().getFoodLevel();
 		if (currentFood > session.lastFoodLevel && !player.isCreative()) {
-			int gained = currentFood - session.lastFoodLevel;
-			state.addSanity(Math.min(5.0f, gained * 0.8f));
+			state.addSanity(Math.min(5.0f, (currentFood - session.lastFoodLevel) * 0.8f));
 		}
 		session.lastFoodLevel = currentFood;
 
 		float currentHealth = player.getHealth();
 		if (currentHealth < session.lastHealth - 0.5f && !player.isCreative()) {
-			float lost = session.lastHealth - currentHealth;
-			state.addSanity(-Math.min(8.0f, lost * 1.1f));
+			state.addSanity(-Math.min(8.0f, (session.lastHealth - currentHealth) * 1.1f));
 		}
 		session.lastHealth = currentHealth;
 
@@ -141,30 +162,27 @@ public class HorrorDirector {
 			session.afkSeconds++;
 		}
 
-		// Track memory: lava nearby or deep underground
-		if (world.getTime() % 100 == 0) {
-			if (player.getBlockY() < 16) {
-				state.addMemory("MINED_DEEP", player.getBlockPos(), world.getTime());
-			}
-			BlockPos bp = player.getBlockPos();
-			for (BlockPos check : BlockPos.iterate(bp.add(-4, -2, -4), bp.add(4, 2, 4))) {
-				if (world.getBlockState(check).isOf(Blocks.LAVA)) {
-					state.addMemory("NEAR_LAVA", check.toImmutable(), world.getTime());
-					break;
-				}
-			}
+		// Refresh combined environment scan once every 4 seconds (saves ~80% block checks)
+		session.scanTimer--;
+		if (session.scanTimer <= 0) {
+			session.scanTimer = 4;
+			refreshEnvironmentCache(world, player, state, session);
 		}
 
-		// Compute per-second sanity change from environment & player state
 		float sanityDelta = 0.0f;
 		if (!cfg.calmOverride && !player.isSpectator()) {
 			sanityDelta = computeSanityDeltaPerSecond(world, player, state, session, worldDay, cfg);
 			state.addSanity(sanityDelta);
 		}
 
+		// Trigger Point of No Return finale when sanity hits 0%!
+		if (cfg.finaleEnabled && !cfg.calmOverride && !player.isSpectator() && state.getSanity() <= 0.0f) {
+			FinalePuzzleManager.activateFinale(world, player, state);
+			return;
+		}
+
 		int stage = state.computeStage(worldDay, cfg.calmDays, cfg.calmOverride);
 
-		// Subtle base return detection ("False world memory")
 		if (state.basePos != null) {
 			double dist = Math.sqrt(player.getBlockPos().getSquaredDistance(state.basePos));
 			if (dist > 38.0) {
@@ -175,7 +193,6 @@ public class HorrorDirector {
 			}
 		}
 
-		// Gaze-linked heartbeat timeout
 		if (session.heartbeatActive) {
 			session.heartbeatTimer--;
 			float yawDiff = Math.abs(MathHelper.wrapDegrees(player.getYaw() - session.heartbeatAngle));
@@ -184,35 +201,25 @@ public class HorrorDirector {
 			}
 		}
 
-		// Sync atmospheric & sanity state to client
 		float sanity = state.getSanity();
 		float fogFactor = stage == 0 ? 0f : MathHelper.clamp((state.dread / 100f) * 0.72f + stage * 0.09f, 0f, 1f);
 		float crimsonSky = (stage >= 3 && cfg.liminalDecay) ? MathHelper.clamp((45f - sanity) / 45f, 0f, 1f) : 0f;
 		ServerPlayNetworking.send(player, new HorrorStatePayload(
-				state.dread,
-				sanity,
-				sanityDelta,
-				stage,
-				fogFactor,
-				crimsonSky,
-				session.heartbeatAngle,
-				session.heartbeatActive,
-				session.audioVacuumTicks,
-				cfg.showSanityBar
+				state.dread, sanity, sanityDelta, stage, fogFactor, crimsonSky,
+				session.heartbeatAngle, session.heartbeatActive, session.audioVacuumTicks, cfg.showSanityBar
 		));
 
 		if (stage == 0 || player.isSpectator()) return;
 
-		// AFK phantom body trigger
 		if (session.afkSeconds == 12 && stage >= 2 && cfg.afkPhantom) {
 			PhantomBodyManager.triggerAfkCreep(world, player);
 			session.afkSeconds = 0;
 		}
 
-		// Cooldown-paced anomalies & progressive world decay
 		session.cooldownMinor--;
 		session.cooldownMajor--;
 		session.cooldownDecay--;
+		session.cooldownHouse--;
 
 		if (session.cooldownMinor <= 0) {
 			triggerMinorAnomaly(world, player, state, session, stage);
@@ -226,9 +233,8 @@ public class HorrorDirector {
 			session.cooldownMajor = world.getRandom().nextBetween(baseCd, baseCd + 65);
 		}
 
-		if (session.cooldownDecay <= 0 && cfg.worldDecay) {
+		if (session.cooldownDecay <= 0 && cfg.worldDecay && world.getTime() > state.decayPausedUntilTick) {
 			WorldDecayManager.triggerRandomDecay(world, player, state, stage);
-			// Faster world collapse as sanity drops!
 			int baseDecay = switch (stage) {
 				case 1 -> 130;
 				case 2 -> 75;
@@ -238,6 +244,52 @@ public class HorrorDirector {
 			int scaled = Math.max(14, (int) (baseDecay / Math.max(0.3, cfg.intensity)));
 			session.cooldownDecay = world.getRandom().nextBetween(scaled, scaled + (stage >= 3 ? 18 : 40));
 		}
+
+		// Periodically place a found house out in the world as player explores
+		if (session.cooldownHouse <= 0 && cfg.foundHouses && state.houses.size() < 8 && player.getBlockY() >= 58) {
+			int type = world.getRandom().nextInt(stage >= 3 ? 4 : 3);
+			HouseStructureManager.spawnHouseNear(world, player, state, type);
+			session.cooldownHouse = world.getRandom().nextBetween(220, 360);
+		}
+	}
+
+	private static void refreshEnvironmentCache(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state, PlayerSession session) {
+		BlockPos bp = player.getBlockPos();
+		int hazards = 0;
+		boolean campfire = false;
+		boolean jukebox = false;
+		BlockPos lavaMemory = null;
+
+		for (BlockPos check : BlockPos.iterate(bp.add(-6, -2, -6), bp.add(6, 2, 6))) {
+			Block b = world.getBlockState(check).getBlock();
+			if (b == Blocks.CAMPFIRE || b == Blocks.SOUL_CAMPFIRE) {
+				campfire = true;
+			} else if (b == Blocks.JUKEBOX) {
+				jukebox = true;
+			} else if (b == Blocks.LAVA || b == Blocks.FIRE || b == Blocks.SOUL_FIRE || b == Blocks.MAGMA_BLOCK) {
+				hazards++;
+				if (b == Blocks.LAVA && lavaMemory == null) {
+					lavaMemory = check.toImmutable();
+				}
+			}
+		}
+
+		session.cachedHazards = Math.min(3, hazards);
+		session.cachedCampfire = campfire;
+		session.cachedJukebox = jukebox;
+
+		if (player.getBlockY() < 16) {
+			state.addMemory("MINED_DEEP", bp, world.getTime());
+		} else if (lavaMemory != null) {
+			state.addMemory("NEAR_LAVA", lavaMemory, world.getTime());
+		}
+
+		Box petBox = player.getBoundingBox().expand(8.0);
+		List<TameableEntity> pets = world.getEntitiesByClass(
+				TameableEntity.class, petBox,
+				p -> p.isTamed() && player.getUuid().equals(p.getOwnerUuid())
+		);
+		session.cachedPetNearby = !pets.isEmpty();
 	}
 
 	private static float computeSanityDeltaPerSecond(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state,
@@ -248,88 +300,26 @@ public class HorrorDirector {
 		boolean isNight = world.isNight();
 		boolean inGrace = worldDay < cfg.calmDays;
 
-		// --- Sanity DRAIN factors ---
-		if (light <= 4) {
-			delta -= 0.14f;
-		} else if (light <= 7) {
-			delta -= 0.05f;
-		}
-		if (player.getBlockY() < 20) {
-			delta -= 0.10f;
-		} else if (player.getBlockY() < 0) {
-			delta -= 0.08f;
-		}
-		if (isNight && world.isSkyVisible(bp)) {
-			delta -= 0.09f;
-		}
-		if (world.isRaining() && world.isSkyVisible(bp)) {
-			delta -= 0.05f;
-		}
-		if (player.getHealth() <= 8.0f && !player.isCreative()) {
-			delta -= 0.12f;
-		}
-		if (player.getHungerManager().getFoodLevel() <= 6 && !player.isCreative()) {
-			delta -= 0.10f;
-		}
-		if (session.afkSeconds >= 8 && light <= 7) {
-			delta -= 0.08f;
-		}
-		// Subtle growing pressure with advancing days
-		if (!inGrace) {
-			delta -= Math.min(0.12f, (worldDay - cfg.calmDays) * 0.015f);
-		}
-		// Nearby fire/lava/magma drains sanity subtly
-		int hazards = 0;
-		for (BlockPos check : BlockPos.iterate(bp.add(-5, -2, -5), bp.add(5, 2, 5))) {
-			Block b = world.getBlockState(check).getBlock();
-			if (b == Blocks.LAVA || b == Blocks.FIRE || b == Blocks.SOUL_FIRE || b == Blocks.MAGMA_BLOCK) {
-				hazards++;
-				if (hazards >= 3) break;
-			}
-		}
-		if (hazards > 0) {
-			delta -= Math.min(0.12f, hazards * 0.04f);
-		}
+		if (light <= 4) delta -= 0.14f;
+		else if (light <= 7) delta -= 0.05f;
+		if (player.getBlockY() < 20) delta -= 0.10f;
+		else if (player.getBlockY() < 0) delta -= 0.08f;
+		if (isNight && world.isSkyVisible(bp)) delta -= 0.09f;
+		if (world.isRaining() && world.isSkyVisible(bp)) delta -= 0.05f;
+		if (player.getHealth() <= 8.0f && !player.isCreative()) delta -= 0.12f;
+		if (player.getHungerManager().getFoodLevel() <= 6 && !player.isCreative()) delta -= 0.10f;
+		if (session.afkSeconds >= 8 && light <= 7) delta -= 0.08f;
+		if (!inGrace) delta -= Math.min(0.12f, (worldDay - cfg.calmDays) * 0.015f);
+		if (session.cachedHazards > 0) delta -= session.cachedHazards * 0.04f;
 
-		// --- Sanity RESTORE factors (comfort anchors!) ---
-		if (light >= 12 && !isNight && bp.getY() >= 58) {
-			delta += 0.10f;
-		}
-		if (player.getHungerManager().getFoodLevel() >= 18 && player.getHealth() >= 18.0f) {
-			delta += 0.04f;
-		}
-		// Warm light & home comfort
-		if (state.basePos != null && bp.getSquaredDistance(state.basePos) < 16 * 16 && light >= 10) {
-			delta += 0.10f;
-		}
-		boolean nearCampfire = false;
-		boolean nearJukebox = false;
-		for (BlockPos check : BlockPos.iterate(bp.add(-6, -2, -6), bp.add(6, 2, 6))) {
-			Block b = world.getBlockState(check).getBlock();
-			if (b == Blocks.CAMPFIRE || b == Blocks.SOUL_CAMPFIRE) {
-				nearCampfire = true;
-			} else if (b == Blocks.JUKEBOX) {
-				nearJukebox = true;
-			}
-		}
-		if (nearCampfire) delta += 0.42f;
-		if (nearJukebox) delta += 0.35f;
+		if (light >= 12 && !isNight && bp.getY() >= 58) delta += 0.10f;
+		if (player.getHungerManager().getFoodLevel() >= 18 && player.getHealth() >= 18.0f) delta += 0.04f;
+		if (state.basePos != null && bp.getSquaredDistance(state.basePos) < 16 * 16 && light >= 10) delta += 0.10f;
+		if (session.cachedCampfire) delta += 0.42f;
+		if (session.cachedJukebox) delta += 0.35f;
+		if (session.cachedPetNearby) delta += 0.25f;
 
-		// Nearby tamed pet (wolf/cat/parrot) calms the player
-		Box petBox = player.getBoundingBox().expand(8.0);
-		List<TameableEntity> pets = world.getEntitiesByClass(
-				TameableEntity.class, petBox,
-				p -> p.isTamed() && player.getUuid().equals(p.getOwnerUuid())
-		);
-		if (!pets.isEmpty()) {
-			delta += 0.25f;
-		}
-
-		// During initial calm days keep sanity from dropping too fast
-		if (inGrace && delta < 0f) {
-			delta *= 0.25f;
-		}
-
+		if (inGrace && delta < 0f) delta *= 0.25f;
 		return delta < 0f ? delta * (float) cfg.intensity : delta;
 	}
 
@@ -338,26 +328,22 @@ public class HorrorDirector {
 		switch (roll) {
 			case 0 -> ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.BEHIND_FOOTSTEP, 15, 0, ""));
 			case 1 -> {
-				if (UnsavedConfig.INSTANCE.uiGaslighting) {
+				if (UnsavedConfig.INSTANCE.uiGaslighting)
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.HOTBAR_FLICKER, 20, 1, ""));
-				}
 			}
 			case 2 -> {
-				if (UnsavedConfig.INSTANCE.uiGaslighting) {
+				if (UnsavedConfig.INSTANCE.uiGaslighting)
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.DOLL_GLITCH, 45, 1, ""));
-				}
 			}
 			case 3 -> ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.HALLUCINATION_SHADOW, 40, stage, ""));
 			case 4 -> startHeartbeatBehind(player, session);
 			case 5 -> {
-				if (stage >= 2 && UnsavedConfig.INSTANCE.uiGaslighting) {
+				if (stage >= 2 && UnsavedConfig.INSTANCE.uiGaslighting)
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.CURSOR_JERK, 10, 1, ""));
-				}
 			}
 			case 6 -> {
-				if (stage >= 2 && UnsavedConfig.INSTANCE.liminalDecay) {
+				if (stage >= 2 && UnsavedConfig.INSTANCE.liminalDecay)
 					triggerPhantomLavaFlash(world, player);
-				}
 			}
 			case 7 -> {
 				if (stage >= 2) {
@@ -366,25 +352,27 @@ public class HorrorDirector {
 				}
 			}
 			case 8 -> {
-				if (UnsavedConfig.INSTANCE.uiGaslighting && world.getRandom().nextFloat() < 0.45f) {
+				if (UnsavedConfig.INSTANCE.uiGaslighting && world.getRandom().nextFloat() < 0.45f)
 					PhantomBodyManager.slipDirtIntoEmptyHotbar(player);
-				}
 			}
 			default -> {
-				if (stage >= 2 && UnsavedConfig.INSTANCE.fakeMessages) {
+				if (stage >= 2 && UnsavedConfig.INSTANCE.fakeMessages)
 					FakeMessageManager.sendFakeSaveNotice(player);
-				}
 			}
 		}
 	}
 
 	private static void triggerMajorAnomaly(ServerWorld world, ServerPlayerEntity player, UnsavedWorldState state, PlayerSession session, int stage) {
+		// Underground chance for Distorted Miner!
+		if (player.getBlockY() < 52 && UnsavedConfig.INSTANCE.distortedMiner && world.getRandom().nextFloat() < 0.32f) {
+			if (spawnDistortedMiner(world, player)) return;
+		}
+
 		int roll = world.getRandom().nextInt(8);
 		switch (roll) {
 			case 0 -> {
-				if (UnsavedConfig.INSTANCE.audioVacuum) {
+				if (UnsavedConfig.INSTANCE.audioVacuum)
 					startAudioVacuum(player, session, 20 * world.getRandom().nextBetween(12, 18));
-				}
 			}
 			case 1 -> {
 				if (UnsavedConfig.INSTANCE.doppelganger) {
@@ -401,24 +389,20 @@ public class HorrorDirector {
 				}
 			}
 			case 3 -> {
-				if (UnsavedConfig.INSTANCE.impostorMobs) {
+				if (UnsavedConfig.INSTANCE.impostorMobs)
 					ImpostorMobManager.markNearbyMob(world, player, state);
-				}
 			}
 			case 4 -> {
-				if (UnsavedConfig.INSTANCE.fakeMessages && stage >= 2) {
+				if (UnsavedConfig.INSTANCE.fakeMessages && stage >= 2)
 					FakeMessageManager.sendFakeJoin(world, player, state);
-				}
 			}
 			case 5 -> {
-				if (stage >= 2 && UnsavedConfig.INSTANCE.uiGaslighting) {
+				if (stage >= 2 && UnsavedConfig.INSTANCE.uiGaslighting)
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.MIRROR_SNAP, 28, 1, ""));
-				}
 			}
 			case 6 -> {
-				if (stage >= 3 && UnsavedConfig.INSTANCE.uiGaslighting) {
+				if (stage >= 3 && UnsavedConfig.INSTANCE.uiGaslighting)
 					ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FAKE_DISCONNECT_FLASH, 16, 1, ""));
-				}
 			}
 			default -> {
 				if (player.getBlockY() < 32 && stage >= 2 && state.liminalStructuresSpawned < 5) {
@@ -432,6 +416,30 @@ public class HorrorDirector {
 				}
 			}
 		}
+	}
+
+	public static boolean spawnDistortedMiner(ServerWorld world, ServerPlayerEntity player) {
+		Box search = player.getBoundingBox().expand(64.0);
+		if (!world.getEntitiesByClass(DistortedMinerEntity.class, search, e -> true).isEmpty()) {
+			return false;
+		}
+		DistortedMinerEntity miner = ModEntities.DISTORTED_MINER.create(world);
+		if (miner == null) return false;
+
+		Direction facing = player.getHorizontalFacing();
+		Direction mineDir = world.getRandom().nextBoolean() ? facing.rotateYClockwise() : facing.rotateYCounterclockwise();
+		BlockPos start = player.getBlockPos().offset(facing, 9).offset(mineDir, 2);
+		int sy = findSafeY(world, start.getX(), start.getZ(), player.getBlockY());
+
+		// Carve tiny 2-block pocket so miner sits naturally in cave view
+		BlockPos base = new BlockPos(start.getX(), sy, start.getZ());
+		world.setBlockState(base, Blocks.AIR.getDefaultState(), Block.NOTIFY_ALL);
+		world.setBlockState(base.up(), Blocks.AIR.getDefaultState(), Block.NOTIFY_ALL);
+
+		miner.refreshPositionAndAngles(base.getX() + 0.5, sy, base.getZ() + 0.5, mineDir.asRotation(), 0f);
+		miner.configure(player, mineDir);
+		world.spawnEntity(miner);
+		return true;
 	}
 
 	public static void startAudioVacuum(ServerPlayerEntity player, int durationTicks) {

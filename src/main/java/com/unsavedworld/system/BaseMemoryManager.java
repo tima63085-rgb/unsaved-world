@@ -41,22 +41,25 @@ public class BaseMemoryManager {
 		if (!UnsavedConfig.INSTANCE.baseMemory) return false;
 		BlockPos origin = state.basePos != null ? state.basePos : player.getBlockPos();
 		Random rng = world.getRandom();
-		int radius = 14;
+		int radius = 12;
 
 		List<Runnable> actions = new ArrayList<>();
 		List<BlockPos> doors = new ArrayList<>();
 		List<BlockPos> torches = new ArrayList<>();
 		List<BlockPos> chests = new ArrayList<>();
 
-		for (BlockPos pos : BlockPos.iterate(origin.add(-radius, -4, -radius), origin.add(radius, 6, radius))) {
+		for (BlockPos pos : BlockPos.iterate(origin.add(-radius, -2, -radius), origin.add(radius, 4, radius))) {
 			BlockState bs = world.getBlockState(pos);
 			Block block = bs.getBlock();
-			if (block instanceof DoorBlock || block instanceof TrapdoorBlock) {
+			if (doors.size() < 12 && (block instanceof DoorBlock || block instanceof TrapdoorBlock)) {
 				doors.add(pos.toImmutable());
-			} else if (block == Blocks.TORCH) {
+			} else if (torches.size() < 12 && block == Blocks.TORCH) {
 				torches.add(pos.toImmutable());
-			} else if (block instanceof ChestBlock) {
+			} else if (chests.size() < 12 && block instanceof ChestBlock) {
 				chests.add(pos.toImmutable());
+			}
+			if (doors.size() >= 12 && torches.size() >= 12 && chests.size() >= 12) {
+				break;
 			}
 		}
 

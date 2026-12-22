@@ -2,11 +2,17 @@ package com.unsavedworld;
 
 import com.unsavedworld.command.UnsavedCommand;
 import com.unsavedworld.config.UnsavedConfig;
+import com.unsavedworld.entity.FormerOwnerEntity;
 import com.unsavedworld.entity.ModEntities;
+import com.unsavedworld.network.ClientLocalePayload;
+import com.unsavedworld.network.DialogueChoicePayload;
+import com.unsavedworld.network.DialogueOpenPayload;
 import com.unsavedworld.network.HorrorEffectPayload;
 import com.unsavedworld.network.HorrorStatePayload;
 import com.unsavedworld.state.UnsavedWorldState;
+import com.unsavedworld.system.FinalePuzzleManager;
 import com.unsavedworld.system.HorrorDirector;
+import com.unsavedworld.system.HouseStructureManager;
 import com.unsavedworld.system.ImpostorMobManager;
 import com.unsavedworld.system.SleepNightmareManager;
 import net.fabricmc.api.ModInitializer;
@@ -17,11 +23,14 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.ChestBlock;
 import net.minecraft.block.CraftingTableBlock;
 import net.minecraft.block.FurnaceBlock;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.passive.PassiveEntity;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -44,8 +53,35 @@ public class UnsavedWorldMod implements ModInitializer {
 		UnsavedConfig.load();
 		ModEntities.register();
 
+		// S2C payloads
 		PayloadTypeRegistry.playS2C().register(HorrorStatePayload.ID, HorrorStatePayload.CODEC);
 		PayloadTypeRegistry.playS2C().register(HorrorEffectPayload.ID, HorrorEffectPayload.CODEC);
+		PayloadTypeRegistry.playS2C().register(DialogueOpenPayload.ID, DialogueOpenPayload.CODEC);
+
+		// C2S payloads
+		PayloadTypeRegistry.playC2S().register(DialogueChoicePayload.ID, DialogueChoicePayload.CODEC);
+		PayloadTypeRegistry.playC2S().register(ClientLocalePayload.ID, ClientLocalePayload.CODEC);
+
+		ServerPlayNetworking.registerGlobalReceiver(DialogueChoicePayload.ID, (payload, context) ->
+				context.server().execute(() -> {
+					ServerPlayerEntity player = context.player();
+					Entity entity = player.getServerWorld().getEntityById(payload.entityId());
+					if (entity instanceof FormerOwnerEntity owner) {
+						owner.handlePlayerChoice(player, payload.choiceIndex());
+					}
+				})
+		);
+
+		ServerPlayNetworking.registerGlobalReceiver(ClientLocalePayload.ID, (payload, context) ->
+				context.server().execute(() ->
+						HouseStructureManager.setPlayerLocale(context.player().getUuid(), payload.languageCode())
+				)
+		);
+
+		// Intercept chat for 0% sanity ARG puzzle answer
+		ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) ->
+				FinalePuzzleManager.handleChatMessage(sender.getServer(), sender, message.getContent().getString())
+		);
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
 				UnsavedCommand.register(dispatcher)
@@ -53,7 +89,6 @@ public class UnsavedWorldMod implements ModInitializer {
 
 		ServerTickEvents.END_SERVER_TICK.register(HorrorDirector::tickServer);
 
-		// Track base location & real player memories
 		UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> {
 			if (!world.isClient && player instanceof ServerPlayerEntity sp && world instanceof ServerWorld sw) {
 				var block = sw.getBlockState(hitResult.getBlockPos()).getBlock();
@@ -81,7 +116,6 @@ public class UnsavedWorldMod implements ModInitializer {
 			}
 		});
 
-		// Impostor mob attack & death hooks
 		AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
 			if (!world.isClient && player instanceof ServerPlayerEntity sp && world instanceof ServerWorld sw
 					&& entity instanceof PassiveEntity passive) {
@@ -103,20 +137,18 @@ public class UnsavedWorldMod implements ModInitializer {
 			}
 		});
 
-		// Nightmare sleep interception: wake up at 02:00 AM inside a cobblestone mimic room
 		EntitySleepEvents.START_SLEEPING.register((entity, sleepingPos) -> {
 			if (entity instanceof ServerPlayerEntity sp && sp.getWorld() instanceof ServerWorld sw) {
 				UnsavedWorldState state = UnsavedWorldState.get(sw);
 				state.setBasePos(sleepingPos);
 				long day = sw.getTimeOfDay() / 24000L;
 				int stage = state.computeStage(day, UnsavedConfig.INSTANCE.calmDays, UnsavedConfig.INSTANCE.calmOverride);
-				if (UnsavedConfig.INSTANCE.sleepNightmare && stage >= 2 && sw.getRandom().nextFloat() < (0.28f + stage * 0.1f)) {
+				if (UnsavedConfig.INSTANCE.sleepNightmare && !state.finaleActive && stage >= 2 && sw.getRandom().nextFloat() < (0.28f + stage * 0.1f)) {
 					sw.getServer().execute(() -> SleepNightmareManager.triggerNightmare(sw, sp, state));
 				}
 			}
 		});
 
-		// Peaceful sleep in a bright safe bed restores sanity
 		EntitySleepEvents.STOP_SLEEPING.register((entity, sleepingPos) -> {
 			if (entity instanceof ServerPlayerEntity sp && sp.getWorld() instanceof ServerWorld sw) {
 				long timeOfDay = sw.getTimeOfDay() % 24000L;

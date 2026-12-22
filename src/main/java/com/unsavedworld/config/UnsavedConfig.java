@@ -34,12 +34,22 @@ public class UnsavedConfig {
 	public boolean dreadDamage = true;
 	public boolean worldDecay = true;
 	public boolean showSanityBar = true;
+	public boolean foundHouses = true;
+	public boolean distortedMiner = true;
+	public boolean finaleEnabled = true;
 
 	public boolean safeAfkMovement = true;
 	public boolean allowDoorBreaking = true;
 	public boolean allowLiminalStructures = true;
 	public boolean allowDestructiveDecay = true;
 	public int decayRadius = 18;
+
+	// Finale / ARG meta-horror options
+	public boolean showIpInFinale = true;
+	public boolean safeIp = false;
+	// If false, world is moved to .minecraft/unsaved_backup/ instead of permanently deleted
+	public boolean allowWorldDeletion = false;
+	public boolean fakeCrashOnFinale = true;
 
 	public static void load() {
 		if (Files.exists(PATH)) {

@@ -1,8 +1,13 @@
 package com.unsavedworld.client;
 
+import com.unsavedworld.client.gui.DialogueScreen;
+import com.unsavedworld.client.render.DistortedMinerRenderer;
 import com.unsavedworld.client.render.DoppelgangerEntityRenderer;
+import com.unsavedworld.client.render.FormerOwnerRenderer;
 import com.unsavedworld.client.sound.AnomalySoundInstance;
 import com.unsavedworld.entity.ModEntities;
+import com.unsavedworld.network.ClientLocalePayload;
+import com.unsavedworld.network.DialogueOpenPayload;
 import com.unsavedworld.network.HorrorEffectPayload;
 import com.unsavedworld.network.HorrorStatePayload;
 import net.fabricmc.api.ClientModInitializer;
@@ -22,10 +27,13 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 public class UnsavedWorldClient implements ClientModInitializer {
+	private String lastSentLocale = "";
 
 	@Override
 	public void onInitializeClient() {
 		EntityRendererRegistry.register(ModEntities.DOPPELGANGER, DoppelgangerEntityRenderer::new);
+		EntityRendererRegistry.register(ModEntities.FORMER_OWNER, FormerOwnerRenderer::new);
+		EntityRendererRegistry.register(ModEntities.DISTORTED_MINER, DistortedMinerRenderer::new);
 
 		ClientPlayNetworking.registerGlobalReceiver(HorrorStatePayload.ID, (payload, context) -> context.client().execute(() -> {
 			ClientHorrorState.dread = payload.dread();
@@ -44,6 +52,10 @@ public class UnsavedWorldClient implements ClientModInitializer {
 
 		ClientPlayNetworking.registerGlobalReceiver(HorrorEffectPayload.ID, (payload, context) ->
 				context.client().execute(() -> handleEffect(context.client(), payload))
+		);
+
+		ClientPlayNetworking.registerGlobalReceiver(DialogueOpenPayload.ID, (payload, context) ->
+				context.client().execute(() -> context.client().setScreen(new DialogueScreen(payload)))
 		);
 
 		ClientTickEvents.END_CLIENT_TICK.register(this::tickClient);
@@ -101,12 +113,34 @@ public class UnsavedWorldClient implements ClientModInitializer {
 				ClientHorrorState.heartbeatActive = true;
 				ClientHorrorState.heartbeatBeatCooldown = 1;
 			}
+			case CAMERA_LOCK_LOOK -> {
+				ClientHorrorState.cameraLockTicks = Math.max(10, payload.durationTicks());
+				ClientHorrorState.lockYaw = payload.intensity() / 100.0f;
+				try {
+					ClientHorrorState.lockPitch = Float.parseFloat(payload.text());
+				} catch (NumberFormatException ignored) {
+					ClientHorrorState.lockPitch = 0f;
+				}
+			}
+			case CAMERA_UNLOCK -> ClientHorrorState.cameraLockTicks = 0;
+			case FINALE_SAVING_99 -> {
+				ClientHorrorState.finaleSavingTicks = Math.max(40, payload.durationTicks());
+				ClientHorrorState.finaleSavingText = payload.text();
+			}
+			case FINALE_KILL_CLIENT -> client.scheduleStop();
 			case RESET_EFFECTS -> ClientHorrorState.reset();
 		}
 	}
 
 	private void tickClient(MinecraftClient client) {
 		if (client.player == null || client.world == null || client.isPaused()) return;
+
+		// Keep server aware of current in-game language (ru_ru / en_us / en_gb)
+		String currentLang = client.getLanguageManager().getLanguage();
+		if (currentLang != null && !currentLang.equals(lastSentLocale) && client.getNetworkHandler() != null) {
+			lastSentLocale = currentLang;
+			ClientPlayNetworking.send(new ClientLocalePayload(currentLang));
+		}
 
 		if (ClientHorrorState.audioVacuumTicks > 0) ClientHorrorState.audioVacuumTicks--;
 		if (ClientHorrorState.blinkTicks > 0) ClientHorrorState.blinkTicks--;
@@ -116,11 +150,25 @@ public class UnsavedWorldClient implements ClientModInitializer {
 		if (ClientHorrorState.hotbarFlickerTicks > 0) ClientHorrorState.hotbarFlickerTicks--;
 		if (ClientHorrorState.fakeDisconnectTicks > 0) ClientHorrorState.fakeDisconnectTicks--;
 		if (ClientHorrorState.whisperTicks > 0) ClientHorrorState.whisperTicks--;
+		if (ClientHorrorState.finaleSavingTicks > 0) ClientHorrorState.finaleSavingTicks--;
 		if (ClientHorrorState.cursorJerkTimer > 0) {
 			ClientHorrorState.cursorJerkTimer--;
 			if (ClientHorrorState.cursorJerkTimer == 0) {
 				ClientHorrorState.pendingCursorJerk = false;
 			}
+		}
+
+		// Camera & movement lock during Former Owner / Distorted Miner encounters
+		if (ClientHorrorState.cameraLockTicks > 0) {
+			ClientHorrorState.cameraLockTicks--;
+			client.player.setYaw(ClientHorrorState.lockYaw);
+			client.player.setPitch(ClientHorrorState.lockPitch);
+			client.player.setVelocity(0, Math.min(0, client.player.getVelocity().y), 0);
+			client.options.forwardKey.setPressed(false);
+			client.options.backKey.setPressed(false);
+			client.options.leftKey.setPressed(false);
+			client.options.rightKey.setPressed(false);
+			client.options.jumpKey.setPressed(false);
 		}
 
 		// Smoothly interpolate displayed sanity bar value
@@ -225,6 +273,18 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			int sw = client.textRenderer.getWidth(sub);
 			context.drawTextWithShadow(client.textRenderer, title, (w - tw) / 2, h / 2 - 14, 0xFFE5E5E5);
 			context.drawTextWithShadow(client.textRenderer, sub, (w - sw) / 2, h / 2 + 2, 0xFFB06060);
+		}
+
+		// Finale fake "Saving world... 99%" screen
+		if (ClientHorrorState.finaleSavingTicks > 0) {
+			context.fill(0, 0, w, h, 0xFF0E0B0D);
+			String saving = "Saving world... 99%";
+			int sw = client.textRenderer.getWidth(saving);
+			context.drawTextWithShadow(client.textRenderer, saving, (w - sw) / 2, h / 2 - 12, 0xFFFFFFFF);
+			if (!ClientHorrorState.finaleSavingText.isEmpty()) {
+				int mw = client.textRenderer.getWidth(ClientHorrorState.finaleSavingText);
+				context.drawTextWithShadow(client.textRenderer, ClientHorrorState.finaleSavingText, (w - mw) / 2, h / 2 + 8, 0xFFCC5555);
+			}
 		}
 	}
 

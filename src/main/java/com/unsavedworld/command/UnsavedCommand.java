@@ -6,13 +6,17 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.unsavedworld.config.UnsavedConfig;
+import com.unsavedworld.entity.DistortedMinerEntity;
 import com.unsavedworld.entity.DoppelgangerEntity;
+import com.unsavedworld.entity.FormerOwnerEntity;
 import com.unsavedworld.network.HorrorEffectPayload;
 import com.unsavedworld.network.HorrorEffectType;
 import com.unsavedworld.state.UnsavedWorldState;
 import com.unsavedworld.system.BaseMemoryManager;
 import com.unsavedworld.system.FakeMessageManager;
+import com.unsavedworld.system.FinalePuzzleManager;
 import com.unsavedworld.system.HorrorDirector;
+import com.unsavedworld.system.HouseStructureManager;
 import com.unsavedworld.system.ImpostorMobManager;
 import com.unsavedworld.system.LiminalStructureManager;
 import com.unsavedworld.system.PhantomBodyManager;
@@ -36,7 +40,9 @@ public class UnsavedCommand {
 			"creeper", "vacuum", "heartbeat", "footstep", "mirror", "cursor",
 			"hotbar", "doll", "lava_flash", "fake_join", "afk", "shadow",
 			"blink", "disconnect_flash", "whisper",
-			"decay", "sinkhole", "fire", "explosion", "fissure", "blight", "collapse"
+			"decay", "sinkhole", "fire", "explosion", "fissure", "blight", "collapse",
+			"house_intact", "house_burning", "house_cutoff", "house_mimic",
+			"owner", "miner", "finale"
 	);
 
 	private static final SuggestionProvider<ServerCommandSource> EVENT_SUGGESTIONS =
@@ -51,10 +57,9 @@ public class UnsavedCommand {
 					long day = world.getTimeOfDay() / 24000L;
 					int stage = state.computeStage(day, UnsavedConfig.INSTANCE.calmDays, UnsavedConfig.INSTANCE.calmOverride);
 					ctx.getSource().sendFeedback(() -> Text.literal(String.format(
-							"[UnsavedWorld] Day: %d | Sanity: %.1f/100 | Dread: %.1f | Stage: %d | CalmOverride: %s | Decay: %s | Trail: %d | Impostors: %d",
-							day, state.getSanity(), state.dread, stage,
-							UnsavedConfig.INSTANCE.calmOverride, UnsavedConfig.INSTANCE.worldDecay,
-							state.trail.size(), state.impostorMobs.size()
+							"[UnsavedWorld] Day: %d | Sanity: %.1f/100 | Stage: %d | Trust: %d | Houses: %d | Finale: %s | SafeIP: %s",
+							day, state.getSanity(), stage, state.ownerTrust,
+							state.houses.size(), state.finaleActive, UnsavedConfig.INSTANCE.safeIp
 					)), false);
 					return 1;
 				}))
@@ -64,7 +69,7 @@ public class UnsavedCommand {
 									float val = FloatArgumentType.getFloat(ctx, "value");
 									UnsavedWorldState state = UnsavedWorldState.get(ctx.getSource().getWorld());
 									state.setSanity(val);
-									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Sanity set to " + val), false);
+									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Sanity set to " + state.getSanity()), false);
 									return 1;
 								})))
 				.then(CommandManager.literal("dread")
@@ -73,7 +78,7 @@ public class UnsavedCommand {
 									float val = FloatArgumentType.getFloat(ctx, "value");
 									UnsavedWorldState state = UnsavedWorldState.get(ctx.getSource().getWorld());
 									state.setDread(val);
-									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Dread set to " + val + " (Sanity: " + state.getSanity() + ")"), false);
+									ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Dread set to " + state.dread), false);
 									return 1;
 								})))
 				.then(CommandManager.literal("day")
@@ -99,16 +104,29 @@ public class UnsavedCommand {
 							ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Calm mode OFF"), false);
 							return 1;
 						})))
+				.then(CommandManager.literal("safeip")
+						.then(CommandManager.literal("on").executes(ctx -> {
+							UnsavedConfig.INSTANCE.safeIp = true;
+							UnsavedConfig.save();
+							ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] safeIp ON (127.0.0.1)"), false);
+							return 1;
+						}))
+						.then(CommandManager.literal("off").executes(ctx -> {
+							UnsavedConfig.INSTANCE.safeIp = false;
+							UnsavedConfig.save();
+							ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] safeIp OFF"), false);
+							return 1;
+						})))
 				.then(CommandManager.literal("reset").executes(ctx -> {
 					ServerPlayerEntity player = ctx.getSource().getPlayerOrThrow();
 					ServerWorld world = player.getServerWorld();
 					UnsavedWorldState.get(world).reset();
 					Box box = player.getBoundingBox().expand(128);
-					for (DoppelgangerEntity d : world.getEntitiesByClass(DoppelgangerEntity.class, box, e -> true)) {
-						d.discard();
-					}
+					for (DoppelgangerEntity d : world.getEntitiesByClass(DoppelgangerEntity.class, box, e -> true)) d.discard();
+					for (FormerOwnerEntity o : world.getEntitiesByClass(FormerOwnerEntity.class, box, e -> true)) o.discard();
+					for (DistortedMinerEntity m : world.getEntitiesByClass(DistortedMinerEntity.class, box, e -> true)) m.discard();
 					HorrorDirector.clearEffectsFor(player);
-					ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Reset sanity (100), memories, and active anomalies."), false);
+					ctx.getSource().sendFeedback(() -> Text.literal("[UnsavedWorld] Reset complete."), false);
 					return 1;
 				}))
 				.then(CommandManager.literal("trigger")
@@ -134,38 +152,20 @@ public class UnsavedCommand {
 			case "base_memory" -> BaseMemoryManager.triggerBaseMutation(world, player, state, 3);
 			case "sign" -> BaseMemoryManager.placeContextSignNear(world, player.getBlockPos(), player, state, world.getRandom());
 			case "impostor" -> ImpostorMobManager.markNearbyMob(world, player, state);
-			case "nightmare" -> {
-				SleepNightmareManager.triggerNightmare(world, player, state);
-				yield true;
-			}
+			case "nightmare" -> { SleepNightmareManager.triggerNightmare(world, player, state); yield true; }
 			case "liminal" -> LiminalStructureManager.spawnLiminalCorridor(world, player, state);
 			case "mineshaft" -> LiminalStructureManager.spawnOldMineshaft(world, player, state);
 			case "creeper" -> send(player, HorrorEffectType.FAKE_CREEPER, 28, 2, "");
-			case "vacuum" -> {
-				HorrorDirector.startAudioVacuum(player, 20 * 12);
-				yield true;
-			}
-			case "heartbeat" -> {
-				HorrorDirector.startHeartbeatBehind(player);
-				yield true;
-			}
+			case "vacuum" -> { HorrorDirector.startAudioVacuum(player, 20 * 12); yield true; }
+			case "heartbeat" -> { HorrorDirector.startHeartbeatBehind(player); yield true; }
 			case "footstep" -> send(player, HorrorEffectType.BEHIND_FOOTSTEP, 15, 1, "");
 			case "mirror" -> send(player, HorrorEffectType.MIRROR_SNAP, 34, 2, "");
 			case "cursor" -> send(player, HorrorEffectType.CURSOR_JERK, 15, 2, "");
 			case "hotbar" -> send(player, HorrorEffectType.HOTBAR_FLICKER, 35, 2, "");
 			case "doll" -> send(player, HorrorEffectType.DOLL_GLITCH, 90, 2, "");
-			case "lava_flash" -> {
-				HorrorDirector.triggerPhantomLavaFlash(world, player);
-				yield true;
-			}
-			case "fake_join" -> {
-				FakeMessageManager.sendFakeJoin(world, player, state);
-				yield true;
-			}
-			case "afk" -> {
-				PhantomBodyManager.triggerAfkCreep(world, player);
-				yield true;
-			}
+			case "lava_flash" -> { HorrorDirector.triggerPhantomLavaFlash(world, player); yield true; }
+			case "fake_join" -> { FakeMessageManager.sendFakeJoin(world, player, state); yield true; }
+			case "afk" -> { PhantomBodyManager.triggerAfkCreep(world, player); yield true; }
 			case "shadow" -> send(player, HorrorEffectType.HALLUCINATION_SHADOW, 50, 3, "");
 			case "blink" -> send(player, HorrorEffectType.SCREEN_BLINK, 20, 3, "");
 			case "disconnect_flash" -> send(player, HorrorEffectType.FAKE_DISCONNECT_FLASH, 28, 2, "");
@@ -177,13 +177,24 @@ public class UnsavedCommand {
 			case "fissure" -> WorldDecayManager.triggerFissure(world, player, stage);
 			case "blight" -> WorldDecayManager.triggerSurfaceBlight(world, player, stage);
 			case "collapse" -> WorldDecayManager.triggerCaveCollapse(world, player, stage);
+			case "house_intact" -> HouseStructureManager.spawnHouseNear(world, player, state, HouseStructureManager.TYPE_INTACT);
+			case "house_burning" -> HouseStructureManager.spawnHouseNear(world, player, state, HouseStructureManager.TYPE_BURNING);
+			case "house_cutoff" -> HouseStructureManager.spawnHouseNear(world, player, state, HouseStructureManager.TYPE_CUTOFF);
+			case "house_mimic" -> HouseStructureManager.spawnHouseNear(world, player, state, HouseStructureManager.TYPE_MIMIC);
+			case "owner" -> {
+				UnsavedWorldState.HouseRecord dummy = new UnsavedWorldState.HouseRecord(player.getBlockPos(), 0, 0, true);
+				HouseStructureManager.spawnFormerOwnerBehind(world, player, dummy);
+				yield true;
+			}
+			case "miner" -> HorrorDirector.spawnDistortedMiner(world, player);
+			case "finale" -> { FinalePuzzleManager.activateFinale(world, player, state); yield true; }
 			default -> {
 				source.sendError(Text.literal("Unknown event: " + event));
 				yield false;
 			}
 		};
 
-		source.sendFeedback(() -> Text.literal("[UnsavedWorld] Trigger '" + event + "': " + (ok ? "OK" : "skipped (no target/already active)")), false);
+		source.sendFeedback(() -> Text.literal("[UnsavedWorld] Trigger '" + event + "': " + (ok ? "OK" : "skipped")), false);
 		return ok ? 1 : 0;
 	}
 

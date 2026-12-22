@@ -14,7 +14,11 @@ public enum HorrorEffectType {
 	SCREEN_BLINK,
 	HALLUCINATION_SHADOW,
 	HEARTBEAT_BURST,
-	RESET_EFFECTS;
+	RESET_EFFECTS,
+	CAMERA_LOCK_LOOK,
+	CAMERA_UNLOCK,
+	FINALE_SAVING_99,
+	FINALE_KILL_CLIENT;
 
 	public static HorrorEffectType byOrdinal(int ordinal) {
 		HorrorEffectType[] values = values();

@@ -1,5 +1,7 @@
 {
   "entity.unsaved_world.doppelganger": "???",
+  "entity.unsaved_world.former_owner": "save_err_02",
+  "entity.unsaved_world.distorted_miner": "???",
   "unsaved_world.sign.dot": ".",
   "unsaved_world.sign.left_torch_1": "not my",
   "unsaved_world.sign.left_torch_2": "torch",
