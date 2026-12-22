@@ -52,7 +52,6 @@ public class UnsavedWorldMod implements ModInitializer {
 	public void onInitialize() {
 		UnsavedConfig.load();
 		ModEntities.register();
-		com.unsavedworld.sound.ModSounds.register();
 
 		// S2C payloads
 		PayloadTypeRegistry.playS2C().register(HorrorStatePayload.ID, HorrorStatePayload.CODEC);
