@@ -22,7 +22,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Base64;
 import java.util.Comparator;
-import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.stream.Stream;
@@ -50,13 +49,12 @@ public class FinalePuzzleManager {
 		state.finaleDeadlineTick = world.getTime() + THREE_DAYS_TICKS;
 		state.lastHintTick = world.getTime();
 
-		// Build 3-word answer encoded across 3 files whose names hide order + cipher key!
 		String[] words = ru
 				? new String[]{"мир", "не", "сохранён"}
 				: new String[]{"save", "failed", "now"};
 		state.finaleAnswer = String.join(" ", words);
 
-		generateCipherFiles(words, ru);
+		generateScatteredFiles(world.getServer(), words, ru);
 		state.finaleFilesCount = 3;
 		state.markDirty();
 
@@ -64,11 +62,11 @@ public class FinalePuzzleManager {
 		HorrorDirector.startAudioVacuum(player, 20 * 10);
 
 		String hint = ru
-				? "проверь папку .minecraft/unsaved_world (у тебя 3 дня). ответ пиши сюда в чат."
-				: "check folder .minecraft/unsaved_world (you have 3 days). type the answer in chat.";
+				? "посмотри в своих файлах. 3 дня. ответ в чат."
+				: "check your files. 3 days. type it in chat.";
 		player.sendMessage(Text.literal(hint).formatted(Formatting.DARK_RED), false);
 
-		// Optional IP scare (read locally or masked with safeIp, never sent anywhere externally)
+		// Optional IP display (read locally or masked with safeIp, never sent anywhere externally)
 		if (UnsavedConfig.INSTANCE.showIpInFinale) {
 			String shownIp = resolveDisplayedIp();
 			player.sendMessage(Text.literal("[err] " + shownIp).formatted(Formatting.GRAY), false);
@@ -96,15 +94,15 @@ public class FinalePuzzleManager {
 			return;
 		}
 
-		// Subtle periodic reminder every ~10 minutes (12000 ticks)
+		// Subtle reminder every ~10 minutes (12000 ticks) without spoiling where or how
 		if (world.getTime() - state.lastHintTick >= 12000) {
 			state.lastHintTick = world.getTime();
 			state.markDirty();
 			long hoursLeft = Math.max(1, (remaining / 1000L));
 			boolean ru = state.finaleLang.startsWith("ru");
 			String msg = ru
-					? "папка unsaved_world. осталось ~" + hoursLeft + " ч. игровых."
-					: "folder unsaved_world. ~" + hoursLeft + " in-game hours left.";
+					? "осталось ~" + hoursLeft + " ч. игровых."
+					: "~" + hoursLeft + " in-game hours left.";
 			player.sendMessage(Text.literal(msg).formatted(Formatting.DARK_GRAY), false);
 		}
 	}
@@ -112,7 +110,7 @@ public class FinalePuzzleManager {
 	public static boolean handleChatMessage(MinecraftServer server, ServerPlayerEntity player, String rawMessage) {
 		ServerWorld world = player.getServerWorld();
 		UnsavedWorldState state = UnsavedWorldState.get(world);
-		if (!state.finaleActive || state.finaleEndingStarted) return true; // allow normal chat
+		if (!state.finaleActive || state.finaleEndingStarted) return true;
 
 		String normalized = normalize(rawMessage);
 		String expected = normalize(state.finaleAnswer);
@@ -120,7 +118,7 @@ public class FinalePuzzleManager {
 		if (normalized.equals(expected) || normalized.equals(expected.replace("ё", "е"))) {
 			boolean ru = state.finaleLang.startsWith("ru");
 			beginEndingSequence(server, player, state, ru ? "на что ты надеялся?" : "what did you expect?");
-			return false; // suppress chat echo
+			return false;
 		}
 		return true;
 	}
@@ -133,7 +131,6 @@ public class FinalePuzzleManager {
 		player.sendMessage(Text.literal(endingMessage).formatted(Formatting.RED), false);
 		server.saveAll(false, true, true);
 
-		// Show fake "Saving world... 99%" screen for ~2.5s before exit/quarantine
 		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_SAVING_99, 60, 1, endingMessage));
 		pendingEndExecution = true;
 		endingTriggerTick = server.getTicks() + 50;
@@ -143,15 +140,12 @@ public class FinalePuzzleManager {
 		Path saveRoot = server.getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
 		String worldFolderName = saveRoot.getFileName().toString();
 
-		// Write optional fake crash report file so it feels like a real 99% save crash
 		if (UnsavedConfig.INSTANCE.fakeCrashOnFinale) {
 			writeFakeCrashReport(worldFolderName);
 		}
 
-		// Tell client to close cleanly right after world save completes
 		ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.FINALE_KILL_CLIENT, 20, 1, worldFolderName));
 
-		// Move world folder into quarantine backup (or delete if user explicitly enabled allowWorldDeletion)
 		Path gameDir = FabricLoader.getInstance().getGameDir();
 		Path backupDir = gameDir.resolve("unsaved_backup").resolve(worldFolderName + "_" + System.currentTimeMillis());
 
@@ -172,35 +166,54 @@ public class FinalePuzzleManager {
 		}, "unsaved-world-finale").start();
 	}
 
-	private static void generateCipherFiles(String[] words, boolean ru) {
-		Path dir = FabricLoader.getInstance().getGameDir().resolve("unsaved_world");
+	/**
+	 * Scatters the 3 puzzle files across different user/game locations (Desktop, Documents, world save)
+	 * with random filenames hiding order + cipher/shift. No spoiler readme file.
+	 */
+	private static void generateScatteredFiles(MinecraftServer server, String[] words, boolean ru) {
+		Path gameDir = FabricLoader.getInstance().getGameDir();
+		Path userHome = Path.of(System.getProperty("user.home", gameDir.toString()));
+		Path saveRoot = server.getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
+
+		Path desktopDir = resolveWritableDir(userHome.resolve("Desktop"), gameDir.resolve("unsaved_world"));
+		Path docsDir = resolveWritableDir(userHome.resolve("Documents"), gameDir.resolve("logs"));
+		Path worldDir = resolveWritableDir(saveRoot, gameDir.resolve("config"));
+
+		Random rng = new Random();
+		int shift = 5 + rng.nextInt(9); // 05..13
+
+		writeSafe(desktopDir.resolve(String.format("a32%s.txt", randomToken(rng, 4))),
+				encodeBase32(words[0].getBytes(StandardCharsets.UTF_8)) + "\n");
+
+		writeSafe(docsDir.resolve(String.format("b64%s.txt", randomToken(rng, 4))),
+				Base64.getEncoder().encodeToString(words[1].getBytes(StandardCharsets.UTF_8)) + "\n");
+
+		writeSafe(worldDir.resolve(String.format("c%02d%s.txt", shift, randomToken(rng, 4))),
+				encodeCaesar(words[2], shift, ru) + "\n");
+	}
+
+	private static Path resolveWritableDir(Path preferred, Path fallback) {
 		try {
-			Files.createDirectories(dir);
-			Random rng = new Random();
-			int shift = 5 + rng.nextInt(9); // 05..13
+			if (Files.isDirectory(preferred) && Files.isWritable(preferred)) {
+				return preferred;
+			}
+		} catch (Exception ignored) {
+		}
+		try {
+			Files.createDirectories(fallback);
+		} catch (IOException ignored) {
+		}
+		return fallback;
+	}
 
-			// File 1: a32XXXX.txt -> Base32 (UTF-8)
-			String f1Name = String.format("a32%s.txt", randomToken(rng, 4));
-			String f1Body = encodeBase32(words[0].getBytes(StandardCharsets.UTF_8));
-			Files.writeString(dir.resolve(f1Name), f1Body + "\n", StandardCharsets.UTF_8);
-
-			// File 2: b64XXXX.txt -> Base64 (UTF-8)
-			String f2Name = String.format("b64%s.txt", randomToken(rng, 4));
-			String f2Body = Base64.getEncoder().encodeToString(words[1].getBytes(StandardCharsets.UTF_8));
-			Files.writeString(dir.resolve(f2Name), f2Body + "\n", StandardCharsets.UTF_8);
-
-			// File 3: cXXYYYY.txt -> Caesar shift = XX
-			String f3Name = String.format("c%02d%s.txt", shift, randomToken(rng, 4));
-			String f3Body = encodeCaesar(words[2], shift, ru);
-			Files.writeString(dir.resolve(f3Name), f3Body + "\n", StandardCharsets.UTF_8);
-
-			// Tiny decoy readme
-			String note = ru
-					? "порядок = первая буква. ключ = цифры.\n"
-					: "order = first letter. key = digits.\n";
-			Files.writeString(dir.resolve("_0.txt"), note, StandardCharsets.UTF_8);
+	private static void writeSafe(Path file, String content) {
+		try {
+			if (file.getParent() != null) {
+				Files.createDirectories(file.getParent());
+			}
+			Files.writeString(file, content, StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			UnsavedWorldMod.LOGGER.warn("Failed to create cipher files", e);
+			UnsavedWorldMod.LOGGER.warn("Failed to write file: {}", file, e);
 		}
 	}
 
