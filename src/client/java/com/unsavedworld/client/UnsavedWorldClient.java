@@ -28,6 +28,7 @@ import net.minecraft.util.math.Vec3d;
 
 public class UnsavedWorldClient implements ClientModInitializer {
 	private String lastSentLocale = "";
+	private int droneCooldown = 0;
 
 	@Override
 	public void onInitializeClient() {
@@ -84,6 +85,7 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			case AUDIO_VACUUM -> {
 				ClientHorrorState.audioVacuumTicks = payload.durationTicks();
 				client.getSoundManager().stopAll();
+				playSelf(client, com.unsavedworld.sound.ModSounds.TAPE_CUT, 0.85f, 0.95f);
 			}
 			case BEHIND_FOOTSTEP -> {
 				SoundEvent sound = payload.intensity() == 1
@@ -104,8 +106,12 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			case MIRROR_SNAP -> {
 				ClientHorrorState.mirrorSnapTicks = Math.max(16, payload.durationTicks());
 				ClientHorrorState.mirrorSnapMaxTicks = ClientHorrorState.mirrorSnapTicks;
+				playSelf(client, com.unsavedworld.sound.ModSounds.STATIC_GLITCH, 0.35f, 0.9f);
 			}
-			case FAKE_DISCONNECT_FLASH -> ClientHorrorState.fakeDisconnectTicks = Math.max(10, payload.durationTicks());
+			case FAKE_DISCONNECT_FLASH -> {
+				ClientHorrorState.fakeDisconnectTicks = Math.max(10, payload.durationTicks());
+				playSelf(client, com.unsavedworld.sound.ModSounds.STATIC_GLITCH, 0.7f, 0.75f);
+			}
 			case PHANTOM_LAVA_FLASH -> {
 				ClientHorrorState.fakeDamagePulseTicks = 14;
 				playBehind(client, SoundEvents.BLOCK_LAVA_AMBIENT, 0.9f, 0.65f, 1.0);
@@ -119,12 +125,18 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			case BLOCK_ECHO -> playBehind(client, SoundEvents.BLOCK_STONE_BREAK, 0.75f, 0.7f, 2.2);
 			case DOUBLE_STEP -> playBehind(client, SoundEvents.BLOCK_STONE_STEP, 0.85f, 0.65f, 1.5);
 			case GHOST_HELD_ITEM -> ClientHorrorState.ghostItemTicks = Math.max(8, payload.durationTicks());
-			case BLACK_SUN_FREEZE -> ClientHorrorState.blackSunTicks = Math.max(40, payload.durationTicks());
+			case BLACK_SUN_FREEZE -> {
+				ClientHorrorState.blackSunTicks = Math.max(40, payload.durationTicks());
+				playSelf(client, com.unsavedworld.sound.ModSounds.DISTANT_THUMP, 0.85f, 0.65f);
+			}
 			case SCREEN_BLINK -> {
 				ClientHorrorState.blinkTicks = Math.max(8, payload.durationTicks());
 				ClientHorrorState.blinkMaxTicks = ClientHorrorState.blinkTicks;
 			}
-			case HALLUCINATION_SHADOW -> spawnShadowHallucination(client);
+			case HALLUCINATION_SHADOW -> {
+				spawnShadowHallucination(client);
+				playBehind(client, com.unsavedworld.sound.ModSounds.DISTANT_THUMP, 0.55f, 0.75f, 5.0);
+			}
 			case HEARTBEAT_BURST -> {
 				ClientHorrorState.heartbeatActive = true;
 				ClientHorrorState.heartbeatBeatCooldown = 1;
@@ -206,6 +218,14 @@ public class UnsavedWorldClient implements ClientModInitializer {
 			ClientHorrorState.compassDrift = 0f;
 		}
 
+		// Low-sanity ambient drone (loops softly below 40% sanity when not in audio vacuum)
+		if (droneCooldown > 0) droneCooldown--;
+		if (ClientHorrorState.sanity < 40f && ClientHorrorState.audioVacuumTicks == 0 && droneCooldown <= 0) {
+			float vol = MathHelper.clamp((40f - ClientHorrorState.sanity) / 40f, 0.12f, 0.48f);
+			playSelf(client, com.unsavedworld.sound.ModSounds.LOW_SANITY_DRONE, vol, 1.0f);
+			droneCooldown = 152; // ~7.6s overlap with 8.0s loopable file
+		}
+
 		// Gaze-linked heartbeat: louder and faster the further you look away from the "watched angle"
 		if (ClientHorrorState.heartbeatActive) {
 			float diff = Math.abs(MathHelper.wrapDegrees(client.player.getYaw() - ClientHorrorState.heartbeatAngle));
@@ -216,10 +236,10 @@ public class UnsavedWorldClient implements ClientModInitializer {
 				if (ClientHorrorState.heartbeatBeatCooldown <= 0) {
 					float intensity = MathHelper.clamp((diff - 35f) / 145f, 0.2f, 1.0f);
 					client.getSoundManager().play(new AnomalySoundInstance(
-							SoundEvents.ENTITY_WARDEN_HEARTBEAT,
+							com.unsavedworld.sound.ModSounds.HEART_THUD,
 							SoundCategory.AMBIENT,
 							0.35f + intensity * 0.65f,
-							0.7f + intensity * 0.3f,
+							0.85f + intensity * 0.25f,
 							client.player.getX(),
 							client.player.getEyeY(),
 							client.player.getZ()
@@ -437,6 +457,14 @@ public class UnsavedWorldClient implements ClientModInitializer {
 		if (!trend.isEmpty()) {
 			context.drawTextWithShadow(client.textRenderer, trend, tx + client.textRenderer.getWidth(pct), ty, trendColor);
 		}
+	}
+
+	private void playSelf(MinecraftClient client, SoundEvent sound, float volume, float pitch) {
+		if (client.player == null) return;
+		client.getSoundManager().play(new AnomalySoundInstance(
+				sound, SoundCategory.AMBIENT, volume, pitch,
+				client.player.getX(), client.player.getEyeY(), client.player.getZ()
+		));
 	}
 
 	private void playBehind(MinecraftClient client, SoundEvent sound, float volume, float pitch, double distance) {
