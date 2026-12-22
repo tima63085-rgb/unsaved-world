@@ -654,12 +654,22 @@ public class HorrorDirector {
 			default -> 8.0;
 		};
 
-		float angleBase = (mode == DoppelgangerEntity.MODE_LUNGE || mode == DoppelgangerEntity.MODE_RUNBY) ? 180f
-				: (mode == DoppelgangerEntity.MODE_STALKER_FOG ? 0f : 180f);
-		float angleRad = (player.getYaw() + angleBase + (world.getRandom().nextFloat() - 0.5f) * 40f) * ((float) Math.PI / 180f);
-		double sx = player.getX() - MathHelper.sin(angleRad) * dist;
-		double sz = player.getZ() + MathHelper.cos(angleRad) * dist;
-		int sy = findSafeY(world, MathHelper.floor(sx), MathHelper.floor(sz), player.getBlockY());
+		double sx;
+		double sz;
+		int sy;
+		UnsavedWorldState state = UnsavedWorldState.get(world);
+		if (mode == DoppelgangerEntity.MODE_BED_GHOST && state.basePos != null
+				&& state.basePos.getSquaredDistance(player.getBlockPos()) < 48 * 48) {
+			sx = state.basePos.getX() + 0.5 + (world.getRandom().nextBoolean() ? 1.5 : -1.5);
+			sz = state.basePos.getZ() + 0.5 + (world.getRandom().nextBoolean() ? 1.5 : -1.5);
+			sy = findSafeY(world, MathHelper.floor(sx), MathHelper.floor(sz), state.basePos.getY());
+		} else {
+			float angleBase = (mode == DoppelgangerEntity.MODE_STALKER_FOG) ? 0f : 180f;
+			float angleRad = (player.getYaw() + angleBase + (world.getRandom().nextFloat() - 0.5f) * 40f) * ((float) Math.PI / 180f);
+			sx = player.getX() - MathHelper.sin(angleRad) * dist;
+			sz = player.getZ() + MathHelper.cos(angleRad) * dist;
+			sy = findSafeY(world, MathHelper.floor(sx), MathHelper.floor(sz), player.getBlockY());
+		}
 
 		dop.refreshPositionAndAngles(sx, sy, sz, player.getYaw() + 180f, 0f);
 		int duration = switch (mode) {

@@ -263,7 +263,7 @@ public class UnsavedWorldClient implements ClientModInitializer {
 		// Ghost held item flicker (briefly flashes compass / sign / flint in selected slot)
 		if (ClientHorrorState.ghostItemTicks > 0 && client.player != null) {
 			int sel = client.player.getInventory().selectedSlot;
-			int slotX = w / 2 - 90 + sel * 20 + 2;
+			int slotX = w / 2 - 90 + sel * 20 + 3;
 			int slotY = h - 19;
 			context.fill(slotX, slotY, slotX + 16, slotY + 16, 0xCC0A080C);
 			net.minecraft.item.Item fakeItem = switch ((ClientHorrorState.ghostItemTicks / 4) % 3) {

@@ -206,7 +206,7 @@ public class DoppelgangerEntity extends PathAwareEntity {
 			this.velocityModified = true;
 		}
 
-		if (dist <= 1.75 || lifeTicks >= 26) {
+		if (dist <= 1.75 && player.canSee(this)) {
 			float dmg = 1.0f + this.random.nextInt(2); // 1-2 damage (0.5 - 1 heart)
 			int blindTicks = 100 + this.random.nextInt(41); // 5-7 seconds
 			player.damage(sw.getDamageSources().magic(), dmg);
@@ -215,6 +215,9 @@ public class DoppelgangerEntity extends PathAwareEntity {
 			ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.CAMERA_UNLOCK, 0, 0, ""));
 			ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.MIRROR_SNAP, 16, 2, ""));
 			UnsavedWorldState.get(sw).addSanity(-3.0f);
+			vanishSilently();
+		} else if (lifeTicks >= 26) {
+			ServerPlayNetworking.send(player, HorrorEffectPayload.of(HorrorEffectType.CAMERA_UNLOCK, 0, 0, ""));
 			vanishSilently();
 		}
 	}
@@ -406,6 +409,9 @@ public class DoppelgangerEntity extends PathAwareEntity {
 		nbt.putInt("Mode", getMode());
 		nbt.putInt("Life", lifeTicks);
 		nbt.putInt("MaxLife", maxLifeTicks);
+		nbt.putBoolean("LungeTurnSent", lungeTurnSent);
+		nbt.putDouble("RunbyX", runbyTargetX);
+		nbt.putDouble("RunbyZ", runbyTargetZ);
 		getOwnerUuid().ifPresent(uuid -> nbt.putUuid("Owner", uuid));
 	}
 
@@ -415,6 +421,9 @@ public class DoppelgangerEntity extends PathAwareEntity {
 		setMode(nbt.getInt("Mode"));
 		lifeTicks = nbt.getInt("Life");
 		maxLifeTicks = nbt.contains("MaxLife") ? nbt.getInt("MaxLife") : 20 * 35;
+		lungeTurnSent = nbt.getBoolean("LungeTurnSent");
+		runbyTargetX = nbt.getDouble("RunbyX");
+		runbyTargetZ = nbt.getDouble("RunbyZ");
 		if (nbt.containsUuid("Owner")) {
 			setOwnerUuid(nbt.getUuid("Owner"));
 		}
